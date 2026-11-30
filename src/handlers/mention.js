@@ -60,7 +60,7 @@ async function deliverPipelineResult({
 }) {
   if (pipelineResult.clarifying_question) {
     const qText = pipelineResult.clarifying_question;
-    const blocks = buildFollowUpBlocks(qText, followUp ? { label: 'Diagnosing…' } : undefined);
+    const blocks = buildFollowUpBlocks(qText);
     if (thinkingTs) {
       await client.chat.update({ channel: channelId, ts: thinkingTs, blocks, text: qText.slice(0, 200) }).catch(async () => {
         await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: qText.slice(0, 200) });
