@@ -2297,7 +2297,7 @@ globalThis.fetch = async (url) => {
   return new Response('{}', { status: 500 });
 };
 const _savedAnthropicKey = process.env.ANTHROPIC_API_KEY;
-process.env.ANTHROPIC_API_KEY = 'sk-ant-test';
+process.env.ANTHROPIC_API_KEY = 'test-gateway-token';
 process.env.ATLASSIAN_EMAIL = 'a@b.c';
 process.env.ATLASSIAN_API_TOKEN = 't';
 process.env.SLACK_USER_TOKEN = 'xoxp-real';
@@ -2530,7 +2530,7 @@ globalThis.fetch = async (url, opts) => {
       id: 'msg_test',
       type: 'message',
       role: 'assistant',
-      model: 'claude-sonnet-4-6',
+      model: 'integrationsbot-internal/chat-model',
       content: [{ type: 'text', text: JSON.stringify(RESOLVER_MOCK) }],
       stop_reason: 'end_turn',
       usage: { input_tokens: 100, output_tokens: 100 },
