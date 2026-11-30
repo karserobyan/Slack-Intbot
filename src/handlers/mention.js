@@ -1,4 +1,4 @@
-import { isAccountingTopic } from '../utils/accounting-filter.js';
+import { isAccountingTopic, ACCOUNTING_REDIRECT_CHANNEL } from '../utils/accounting-filter.js';
 import { summarizeResultForHistory } from '../claude/prompts.js';
 import { getHistory, hasHistory, appendToHistory } from '../slack/conversation.js';
 import {
@@ -188,7 +188,7 @@ export async function handleQuery({ rawText, channelId, threadTs, client, userId
       channel: channelId,
       thread_ts: threadTs,
       blocks: buildAccountingRedirectBlocks(query),
-      text: 'This question is about accounting integrations — please redirect to #ask-partner-enabled-accounting-integrations.',
+      text: `This question is about accounting integrations — please redirect to ${ACCOUNTING_REDIRECT_CHANNEL}.`,
     });
     return;
   }
