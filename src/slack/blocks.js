@@ -660,58 +660,6 @@ export function buildHelpBlocks() {
 }
 
 /**
- * Full reference for the case owner. Same audience as the short help card.
- * @returns {Array} Slack blocks array
- */
-export function buildHelpDetailBlocks() {
-  return [
-    {
-      type: 'header',
-      text: { type: 'plain_text', text: '📖 Full Reference', emoji: true },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*What the card shows*\nThe first reply leads with the diagnosis and linked sources. What to do comes after that, in plain language. When the issue belongs in another channel, the card names that channel. A person posts there.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*Confidence*\nThe header shows the confidence of the answer.\n🟢 *High* — it comes straight from a source.\n🟡 *Medium* — part of it is from a related source. Check it.\n🔴 *Low* — there was no direct match. Treat it as a starting point.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*Wrong Answer feedback*\nClick 👎 Wrong Answer → describe the correct answer → goes to pending review in the feedback channel → if approved, the correction is injected into future prompts for the same query type.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*Thread continuation*\nThe first answer is the full reply. After that, a follow-up in the same thread is a chat reply: the summary of the answer, with links when a source has one. It does not open a new card.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*"No direct match" escalations*\nWhen I output a single escalate step saying I couldn\'t find specific information — that\'s intentional honesty, not a failure. It means searches returned nothing specific for this integration + symptom combination.',
-      },
-    },
-    {
-      type: 'context',
-      elements: [{ type: 'mrkdwn', text: '_IntegrationsBot_' }],
-    },
-  ];
-}
-
-/**
  * Builds the Sources modal shown when an agent clicks 📎 Sources.
  * Groups refs by type: Slack, Atlassian (Confluence + Jira), Knowledge Base.
  *

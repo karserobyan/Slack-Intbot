@@ -15,7 +15,6 @@ import {
   buildErrorBlocks,
   buildFollowUpBlocks,
   buildHelpBlocks,
-  buildHelpDetailBlocks,
   buildSourcesModal,
   buildProgressBlocks,
   buildThreadReplyBlocks,
@@ -1480,21 +1479,6 @@ assert(helpBlocks.some(b => b.text?.text?.includes('Zapier')), 'help blocks ment
 assert(helpBlocks.some(b => b.text?.text?.includes('accounting')), 'help blocks mention accounting exclusion');
 assert(helpBlocks.some(b => b.type === 'context'), 'help blocks have context footer');
 assert(helpBlocks.every(b => b.type === 'header' || b.type === 'section' || b.type === 'context'), 'help blocks contain only valid block types');
-
-const helpDetailBlocks = buildHelpDetailBlocks();
-assert(Array.isArray(helpDetailBlocks), 'buildHelpDetailBlocks returns array');
-assert(helpDetailBlocks.length > 0, 'buildHelpDetailBlocks returns non-empty array');
-assert(helpDetailBlocks[0].type === 'header', 'buildHelpDetailBlocks first block is header');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('confidence')), 'detail blocks explain confidence levels');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('Wrong Answer')), 'detail blocks explain feedback');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('diagnosis')), 'detail blocks mention diagnosis');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('linked sources')), 'detail blocks describe linked sources');
-assert(!helpDetailBlocks.some(b => b.text?.text?.toLowerCase().includes('draft')), 'detail blocks do not describe a customer draft');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('chat reply')), 'detail blocks say a follow-up is a chat reply');
-assert(!helpDetailBlocks.some(b => b.text?.text?.includes('Specialist Detail')), 'detail blocks do not mention Specialist Detail');
-assert(!helpDetailBlocks.some(b => b.text?.text?.includes('Specialists only')), 'detail blocks do not mention Specialists only');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('Thread continuation')), 'detail blocks explain thread mode');
-assert(helpDetailBlocks.some(b => b.type === 'context'), 'detail blocks have context footer');
 
 // ── 11. Sources Modal ─────────────────────────────────────────────────────────
 console.log('\n🔹 Sources Modal');
