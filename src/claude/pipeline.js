@@ -106,7 +106,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
     if (interp.question_confidence === 'low' && allowClarify) {
       console.info(`[pipeline] shortcut=clarifying interpreter=${timings.interpreter}ms total=${Date.now() - t0}ms`);
       return {
-        clarifying_question: String(interp.clarifying_question ?? '').trim() ? interp.clarifying_question : GENERIC_CLARIFYING_QUESTION,
+        clarifying_question: typeof interp.clarifying_question === 'string' && interp.clarifying_question.trim() ? interp.clarifying_question : GENERIC_CLARIFYING_QUESTION,
         cleaned_question: interp.cleaned_question,
       };
     }

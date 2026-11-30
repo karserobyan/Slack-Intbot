@@ -3164,7 +3164,7 @@ const firstAskResult = await runPipeline({ rawQuery: 'vague', allowClarify: true
 assert(firstAskResult.clarifying_question === 'Which integration?', 'allowClarify:true (initial turn) still asks exactly one clarifying question');
 assert(stepCounter === 1, 'clarify shortcut still short-circuits before search when allowed');
 
-for (const [label, clarify] of [['null', 'null'], ['blank', '"   "']]) {
+for (const [label, clarify] of [['null', 'null'], ['blank', '"   "'], ['number', '42'], ['object', '{"q":1}'], ['array', '["Which integration?"]']]) {
   stepCounter = 0;
   sequenceResponses.length = 0;
   sequenceResponses.push(
@@ -3172,7 +3172,7 @@ for (const [label, clarify] of [['null', 'null'], ['blank', '"   "']]) {
   );
   globalThis.fetch = passThroughFetch;
   const missingAsk = await runPipeline({ rawQuery: 'vague', allowClarify: true });
-  assert(missingAsk.clarifying_question === 'Could you add a bit more detail about which integration this is and what you are seeing?', `low confidence with a ${label} clarifying_question asks a generic question`);
+  assert(missingAsk.clarifying_question === 'Could you add a bit more detail about which integration this is and what you are seeing?', `low confidence with ${label === 'array' || label === 'object' ? 'an' : 'a'} ${label} clarifying_question asks a generic question`);
 }
 
 // Test F: clarifying-only resolver on capped follow-up → coerce to escalate-style best effort
