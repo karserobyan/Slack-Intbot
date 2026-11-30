@@ -122,7 +122,7 @@ Every tracked file (`git ls-files`). "Exports" lists the exported names; names m
 | `README.md` | Onboarding: intro, Quick Start, Slack app setup, environment table, tests, CLI, scripts, hosting, layout |
 | `CLAUDE.md` | Instructions for Claude Code sessions (branch workflow, `node test.js`, style, key files) |
 | `cli.js` | Terminal simulator (`npm run cli`): readline loop, accounting check, in-memory cache, `runPipeline`, coloured output, `/wrong` (saves pending feedback), `/feedback` (lists approved), `quit`/`exit`. No exports |
-| `test.js` | The whole unit suite: plain `assert`, mocked `fetch`, no network; about 50 `🔹` sections; exit code 1 on any failure. 1451 asserts at this commit |
+| `test.js` | The whole unit suite: plain `assert`, mocked `fetch`, no network; about 50 `🔹` sections; exit code 1 on any failure. 1466 asserts at this commit |
 
 ### 4.2 `src/` entry point and handlers
 
@@ -312,7 +312,7 @@ Writes to the JSON files and `knowledge.md` go to a temp file and are renamed in
 |---|---|---|---|
 | Slack Events / Interactivity | `app_mention`, `message.im`, `app_home_opened`, `message.channels` (auto-answer only); buttons and modals | bot token, signing secret, app token (Socket Mode) | index.js, handlers/* |
 | Slack Web API (bot token) | `chat.postMessage`, `chat.update`, `chat.postEphemeral`, `views.open`, `conversations.open`, `users.info`, `chat.getPermalink` and `conversations.info` (auto-answer) | `SLACK_BOT_TOKEN` | index.js, handlers/*, feedback.js, feedback-submission.js, nominations.js, review-actions.js, moderation.js, knowledge-writer.js |
-| Slack Web API (user token) | `search.messages`, `conversations.list` | `SLACK_USER_TOKEN` | search-client.js, handoff-channels.js |
+| Slack Web API (user token) | `search.messages`, `conversations.list` | `SLACK_USER_TOKEN` (`conversations.list` falls back to `SLACK_BOT_TOKEN` when it is unset or the placeholder) | search-client.js, handoff-channels.js |
 | ServiceTitan AI Gateway | `POST {INTBOT_GATEWAY_URL}/v1/messages` with the aliases `integrationsbot-internal/chat-model` (Resolver, Reply) and `integrationsbot-internal/chat-model-fast` (Intake, evaluator, handoff choice, help-center search); `web_search_20250305` tool for the help center | `ANTHROPIC_API_KEY` | anthropic-config.js and the stage files |
 | Atlassian Confluence | `rest/api/search` (CQL, IPD space), `rest/api/content/{id}?expand=body.storage` | `ATLASSIAN_EMAIL` + Confluence token | atlassian-search.js |
 | Atlassian Jira | `rest/api/3/search/jql` | `ATLASSIAN_EMAIL` + Jira token | atlassian-search.js |

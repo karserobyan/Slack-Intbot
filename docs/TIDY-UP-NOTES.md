@@ -3,8 +3,8 @@
 What was cleaned up in the IntegrationsBot repository on 2026-11-30, why, and what is still waiting for a decision from the owner.
 
 - **Branch:** `chore/tidy-up`, cut from `main` at `68ceadc`. Nothing has been pushed or merged.
-- **How it was done:** six read-only audits of the code, tests, scripts and docs; then five groups of changes, each committed separately and re-checked against the code. Every removal was grepped across the whole repository before and after. The test suite was run on a clean copy (no `.env`, no `data/`) after every commit and stayed green.
-- **What did not change:** what the bot does for users, except for the five bug fixes in Group 2. No prompt text changed. The owner's auto-answer feature, the quality layer, `data/`, `.env`, `CLAUDE.md`, `AGENTS.md` and the vendored `.cursor/skills/*` were not edited (see "Deliberately not changed").
+- **How it was done:** six read-only audits of the code, tests, scripts and docs; then five groups of changes, each committed separately and re-checked against the code; then three independent verifiers and a second-pass fix wave (see "Second-pass verification"). 44 commits on top of `main`. Every removal was grepped across the whole repository before and after. The test suite was run on a clean copy (no `.env`, no `data/`) after every commit and stayed green.
+- **What did not change:** what the bot does for users, except for the five bug fixes in Group 2 and the four in the second pass. No prompt text changed. The owner's auto-answer feature, the quality layer, `data/`, `.env`, `CLAUDE.md`, `AGENTS.md` and the vendored `.cursor/skills/*` were not edited (see "Deliberately not changed").
 
 Where things are now: what exists is in [APP-REFERENCE.md](APP-REFERENCE.md), how it behaves is in [functionality-overview.md](functionality-overview.md), how to set it up is in the [README](../README.md).
 
@@ -12,12 +12,12 @@ Where things are now: what exists is in [APP-REFERENCE.md](APP-REFERENCE.md), ho
 
 ## Numbers
 
-| Measure | `main` (68ceadc) | After the tidy-up |
-|---|---|---|
-| Tracked files | 189 | 141 (143 with these two notes files) |
-| Lines in tracked files | 58,031 | 32,553 (before these two notes files) |
-| `git diff --shortstat main..66ad393` | | 92 files changed, 1,042 insertions, 26,520 deletions |
-| Test asserts (`node test.js`, clean copy) | 1,492 passed, 0 failed | 1,451 passed, 0 failed |
+| Measure | `main` (68ceadc) | After the tidy-up | After the second pass |
+|---|---|---|---|
+| Tracked files | 189 | 141 (143 with these two notes files) | 143 (with these two notes files) |
+| Lines in tracked files | 58,031 | 32,553 (before these two notes files) | 32,680 (not counting these two notes files) |
+| `git diff --shortstat` | | `main..66ad393`: 92 files changed, 1,042 insertions, 26,520 deletions | `main..b12b366`: 94 files changed, 1,855 insertions, 26,524 deletions (includes these two notes files) |
+| Test asserts (`node test.js`, clean copy) | 1,492 passed, 0 failed | 1,451 passed, 0 failed | 1,466 passed, 0 failed |
 
 By area (files, lines):
 
@@ -32,7 +32,9 @@ By area (files, lines):
 | `process.md` | 360 lines | deleted | Obsolete 2026-05-13 session handoff |
 | `package-lock.json` | 1,623 lines | 1,715 lines | Locked to what is installed and tested |
 
-Test count over the groups: 1,492 → 1,438 after Group 1 (54 asserts that only exercised deleted code) → 1,451 after Group 2 (+24 for the fixes, −11 tautologies and duplicates) → 1,451 after Groups 3, 4 and the lockfile commit.
+Test count over the groups: 1,492 → 1,438 after Group 1 (54 asserts that only exercised deleted code) → 1,451 after Group 2 (+24 for the fixes, −11 tautologies and duplicates) → 1,451 after Groups 3, 4 and the lockfile commit → 1,466 after the second pass (+15).
+
+The area table above is the first-pass state. After the second pass: `src/` 49 files, 6,498 lines; `test.js` 6,148 lines; `docs/` 8 files, 2,497 lines (not counting these notes); `scripts/`, `test/`, `README.md` (238 lines) and the lockfile have the same line counts.
 
 ---
 
@@ -121,6 +123,39 @@ Kept in `docs/superpowers/`: `plans/2026-10-02-no-channel-posts.md`, `plans/2026
 ## Group 5: these notes
 
 `docs/APP-REFERENCE.md` (every feature, file, variable, data file and service) and this file. The file map was checked against `git ls-files` with a script (every tracked file appears) and the environment table against a grep of every `process.env` read (38 names, all present).
+
+---
+
+## Second-pass verification (3 independent verifiers)
+
+After Group 5, three verifiers who had not made the changes re-checked the branch, read-only:
+
+- **V1, code:** classified every hunk of `git diff main..HEAD` in `src/`, `cli.js` and `scripts/`, imported every module, ran `node --check` and a named-import check, swept the risky hunks for undefined names, re-scanned for dead code and stale words, and ran the suite on a clean copy. Result: 10 minor findings, no critical or important ones.
+- **V2, docs:** checked every number, `file:line`, export list, env var, link and command in README, the overview, APP-REFERENCE, these notes, HISTORY and SKILL.md against the code, and ran the documented commands. Result: 1 important finding (the `.env.example` user-token placeholder below), 14 minor.
+- **V3, behaviour:** ran probes against `main` and this branch side by side (stubbed `fetch`, copies of `data/knowledge.md`, 50,000 random strings for the Wrong Answer value) and ran the suite under hostile environments. Result: every intended fix holds and every other output is byte-identical to `main`; 6 minor findings, 2 of them pre-existing crashes.
+
+Fixed in this wave (code fixes test-first: the new test failed before the fix):
+
+| Finding | Fix | Commit |
+|---|---|---|
+| `.env.example` shipped `SLACK_USER_TOKEN=xoxp-replace-me` uncommented. The placeholder is not empty, so the channel list kept it instead of falling back to the bot token, rejected it, and never suggested a handoff channel (V2 F1, important) | The placeholder is commented out, and `listPostableChannels` uses the first usable token (user token, then bot token). Tests: placeholder user token + real bot token uses the bot token; a real user token is used; no usable token gives `[]` | `39ce3f0` |
+| A number, object or array `clarifying_question` from Intake crashed delivery with `qText.slice is not a function` (V3 F1, V1-10; already on `main`) | The generic question is used unless the value is a non-empty string. Tests for number, object, array | `622cd43` |
+| A lone surrogate in the middle of the question, title or type crashed `buildResponseBlocks` in `encodeURIComponent` (V3 F2; already on `main`) | The encoder calls `toWellFormed()` first, so a lone surrogate becomes U+FFFD. Tests: a lone high and low surrogate build a card whose Wrong Answer value is valid JSON under 2,000 chars; a well-formed non-ASCII value is unchanged | `fb8f47b` |
+| The Atlassian missing-credentials warning fires once for both products but named only the first (V1-07, V2 F7) | Product-neutral text: "Atlassian credentials missing: ATLASSIAN_EMAIL or the Confluence/Jira API token. The affected search is off." Test runs both searches in a child process and checks one warning with that text | `1610068` |
+| CLI said "case owner can finish"; unused `BLUE` constant in cli.js (V1-01, V1-05) | "the person asking can finish"; constant removed | `bf7768b` |
+| The escaping of the clarify, follow-up and cache-hit notification texts was not asserted (V1-09) | Three handleQuery tests with `<!channel>` in the model text or cached title | `7b18aa9` |
+| Doc errors (V2 F2-F7, F13-F15): banner count, `watch-pipeline.js` reads only stdin, session-card button label, the 20-step cap, the full "Root cause unclear" text, auto-answer history seeding, its 8-character skip and missing rate limit, Intake's own fallback text | Corrected in README, the overview, APP-REFERENCE and these notes, with line numbers re-checked after the code fixes | `f946822`, `b12b366` |
+
+Minor items deliberately left:
+
+- `src/handlers/auto-answer.js:83`: the dead `is_accounting_topic` check (owner's file; Open decision 9).
+- The `/health` response key `mcp` in the block that never registers (Open decision 12).
+- Eight exports used only by tests, kept as test helpers: `appendBotResponse`, `forgetCard`, `cardStoreSize`, `getPendingFeedback`, `clearAtlassianCloudId`, `isValidAnswerEvidenceContract`, `retiredRoleFieldsIn`, `missingResolverFields`.
+- The `label` option of `buildFollowUpBlocks`: no caller passes it, but a test uses it.
+- The Wrong Answer trim shortens the question first, so for non-Latin text the question keeps 65-213 characters while the title and type stay whole (V3 F3, accepted).
+- Near-miss integration names (`Gemini`, `Speed to Lead`) now start new `knowledge.md` sections instead of joining a prefix-matching one (V3 F4, the intended fix).
+- "Channel post" buttons on Slack messages from before 2026-09-28 now show a Slack error when clicked (accepted cost of removing the `copy_channel_post` handler, V1-08).
+- Also reported and not changed: the CLI also lists channels and caches every answer regardless of `CACHE_MIN_MS` (V2 F8); SKILL.md's model names behind the gateway aliases cannot be verified from the code (F9); APP-REFERENCE's `.gitignore` list omits `npm-debug.log*` (F10); CLAUDE.md's Key Files lines (F11, read-only file, Open decision 14); README's layout row omits these notes (F12); `insertUnderSection` trims trailing whitespace (V3 F5, pre-existing); the follow-up clamp can cut inside an entity (V3 F6, cosmetic).
 
 ---
 
@@ -214,7 +249,7 @@ Ordered by importance: security and data first. Each says what it is, the eviden
 - **Cost of doing nothing:** a model-written `<!channel>` could ping the target channel; double answers on mention posts.
 
 ### 10. Refresh or retire `data/AUTO_ANSWER_RECIPE.md`
-- **What:** a 2026-05-28 rebuild recipe for auto-answer. Following it would reintroduce retired code (a `role: 'csa'` line, `agent_steps`, `customer_message` on the card) and it expects "487/487" tests (today: 1,451). It also says auto-answer is "local-only, never commit", but `src/handlers/auto-answer.js` has been tracked in git since 2026-07-09.
+- **What:** a 2026-05-28 rebuild recipe for auto-answer. Following it would reintroduce retired code (a `role: 'csa'` line, `agent_steps`, `customer_message` on the card) and it expects "487/487" tests (today: 1,466). It also says auto-answer is "local-only, never commit", but `src/handlers/auto-answer.js` has been tracked in git since 2026-07-09.
 - **Evidence:** data/AUTO_ANSWER_RECIPE.md lines 3 and 447; `git log --diff-filter=A -- src/handlers/auto-answer.js`.
 - **Recommendation:** retire it (the feature is in git now) or rewrite it against today's code.
 - **Cost of doing nothing:** someone following it breaks the bot.
@@ -301,7 +336,7 @@ git diff --shortstat main..chore/tidy-up
 git ls-tree -r --name-only main | wc -l     # 189
 git ls-files | wc -l                        # 143 with these notes
 
-# Tests on a clean copy (no .env, no data/): expect "1451 passed, 0 failed"
+# Tests on a clean copy (no .env, no data/): expect "1466 passed, 0 failed"
 rm -rf "$TMPDIR/clean"; mkdir -p "$TMPDIR/clean" && rsync -a --exclude node_modules --exclude .env --exclude .git --exclude data ./ "$TMPDIR/clean"/ && ln -sfn "$PWD/node_modules" "$TMPDIR/clean/node_modules" && (cd "$TMPDIR/clean" && node test.js | tail -4)
 
 # Hermetic even with a polluted shell: expect 0 failed
