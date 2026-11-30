@@ -1,10 +1,10 @@
-export const GATEWAY_BASE_URL = 'https://servicetitanint.truefoundry.cloud/api/llm';
+const GATEWAY_BASE_URL = 'https://servicetitanint.truefoundry.cloud/api/llm';
 export const HAIKU_MODEL = 'integrationsbot-internal/chat-model-fast';
 export const SONNET_MODEL = 'integrationsbot-internal/chat-model';
 
 // Own variable names: a shell's ambient ANTHROPIC_BASE_URL/ANTHROPIC_MODEL
 // would otherwise send the gateway token to another host.
-export function anthropicBaseUrl() {
+function anthropicBaseUrl() {
   const configured = process.env.INTBOT_GATEWAY_URL?.trim();
   return (configured || GATEWAY_BASE_URL).replace(/\/$/, '');
 }

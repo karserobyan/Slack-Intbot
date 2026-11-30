@@ -24,7 +24,7 @@ let _misses = 0;
  * @param {string} query
  * @returns {string}
  */
-export function cacheKey(query) {
+function cacheKey(query) {
   return query.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 

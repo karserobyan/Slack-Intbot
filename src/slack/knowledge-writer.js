@@ -16,7 +16,7 @@ import { clearKnowledgeCache } from './knowledge.js';
 import { getFeedbackChannelId } from '../utils/feedback-channel.js';
 
 const DATA_DIR = join(process.cwd(), 'data');
-export const DEFAULT_KB_FILE = join(DATA_DIR, 'knowledge.md');
+const DEFAULT_KB_FILE = join(DATA_DIR, 'knowledge.md');
 
 let _writeQueue = Promise.resolve();
 let _failWritesForTest = false;
