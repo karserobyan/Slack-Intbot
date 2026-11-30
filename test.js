@@ -1184,6 +1184,22 @@ const wrongBtn = actionsBlock?.elements?.find(e => e.action_id === 'wrong_answer
 assert(wrongBtn !== undefined, 'wrong_answer_modal button exists even with long values');
 assert(wrongBtn?.value?.length <= 2000, `wrong_answer_modal value within 2000 chars (got ${wrongBtn?.value?.length})`);
 
+const wrongAnswerValueFor = (query, extra = {}) => buildResponseBlocks({ ...sampleJson, ...extra, _originalQuery: query })
+  .find(b => b.type === 'actions').elements.find(e => e.action_id === 'wrong_answer_modal').value;
+for (const [label, query] of [['Cyrillic', 'ж'.repeat(400)], ['emoji', '🔥'.repeat(400)], ['odd-offset emoji', `a${'🔥'.repeat(400)}`]]) {
+  const value = wrongAnswerValueFor(query, { issue_title: 'Т'.repeat(100), integration_type: 'И'.repeat(50) });
+  let parsed = null;
+  try { parsed = JSON.parse(value); } catch {}
+  assert(value.length < 2000, `wrong_answer_modal value < 2000 for a 400-char ${label} query (got ${value.length})`);
+  assert(parsed !== null && query.startsWith(decodeURIComponent(parsed.query)), `wrong_answer_modal ${label} query decodes to a prefix of the original`);
+}
+const shortWrongQuery = 'Zapier sync failed for tenant 123';
+assert(wrongAnswerValueFor(shortWrongQuery) === JSON.stringify({
+  query: encodeURIComponent(shortWrongQuery),
+  issueTitle: encodeURIComponent(sampleJson.issue_title.slice(0, 100)),
+  integrationType: encodeURIComponent(sampleJson.integration_type.slice(0, 50)),
+}), 'wrong_answer_modal value for a short ASCII query is unchanged');
+
 // ── 7. Feedback Module ───────────────────────────────────────────────────────
 console.log('\n🔹 Feedback Module');
 

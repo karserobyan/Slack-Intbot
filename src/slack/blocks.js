@@ -382,17 +382,45 @@ function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm
   return blocks;
 }
 
+// Slack caps a button value at 2,000 chars; percent-encoding can grow a
+// non-ASCII character to 9-12 chars, so trim the fields until the value fits.
+const WRONG_ANSWER_VALUE_MAX = 1990;
+
+// Drops a trailing lone high surrogate: encodeURIComponent throws on one.
+function sliceText(value, end) {
+  const s = String(value ?? '').slice(0, end);
+  return /[\uD800-\uDBFF]$/.test(s) ? s.slice(0, -1) : s;
+}
+
+function wrongAnswerValue(data) {
+  const fields = {
+    query: sliceText(data._originalQuery, 400),
+    issueTitle: sliceText(data.issue_title, 100),
+    integrationType: sliceText(data.integration_type, 50),
+  };
+  const encode = () => JSON.stringify({
+    query: encodeActionText(fields.query),
+    issueTitle: encodeActionText(fields.issueTitle),
+    integrationType: encodeActionText(fields.integrationType),
+  });
+  let value = encode();
+  for (const key of ['query', 'issueTitle', 'integrationType']) {
+    while (value.length > WRONG_ANSWER_VALUE_MAX && fields[key]) {
+      const drop = Math.max(1, Math.floor((value.length - WRONG_ANSWER_VALUE_MAX) / 9));
+      fields[key] = sliceText(fields[key], fields[key].length - drop);
+      value = encode();
+    }
+  }
+  return value;
+}
+
 function wrongAnswerButton(data) {
   return {
     type: 'button',
     text: { type: 'plain_text', text: '👎 Wrong Answer', emoji: true },
     action_id: 'wrong_answer_modal',
     style: 'danger',
-    value: JSON.stringify({
-      query: encodeActionText((data._originalQuery ?? '').slice(0, 400)),
-      issueTitle: encodeActionText((data.issue_title ?? '').slice(0, 100)),
-      integrationType: encodeActionText((data.integration_type ?? '').slice(0, 50)),
-    }),
+    value: wrongAnswerValue(data),
   };
 }
 
