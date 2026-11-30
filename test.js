@@ -5390,6 +5390,81 @@ globalThis.fetch = fallbackFetch;
 if (fallbackApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
 else process.env.ANTHROPIC_API_KEY = fallbackApiKey;
 
+const hostileApiKey = process.env.ANTHROPIC_API_KEY;
+process.env.ANTHROPIC_API_KEY = 'test';
+const hostileFetch = globalThis.fetch;
+const hostileResponses = [];
+globalThis.fetch = async (url, opts) => {
+  const u = typeof url === 'string' ? url : url.toString();
+  if (u.includes('truefoundry.cloud')) {
+    if (isHelpCenterSearch(opts)) return emptyHelpCenterResponse();
+    return hostileResponses.shift();
+  }
+  return new Response(JSON.stringify({ results: [], items: [], issues: [], messages: { matches: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+};
+function hostileClient(updates, posts) {
+  return {
+    chat: {
+      postMessage: async (payload) => {
+        posts.push(payload);
+        return { ts: `${payload.thread_ts ?? 'hostile'}.thinking` };
+      },
+      update: async (payload) => {
+        updates.push(payload);
+        return payload;
+      },
+    },
+  };
+}
+
+hostileResponses.push(
+  anthropicMock('{"cleaned_question":"vague","intent":"unclear","entities":{"integration":null,"error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":null},"question_confidence":"low","clarifying_question":"Which one? <!channel> <@U1>","search_plan":null}'),
+);
+const clarifyUpdates = [];
+await handleQuery({
+  rawText: '<@UBOT> something about the hostile clarify thing',
+  channelId: 'C123',
+  threadTs: 'hostile-clarify-thread',
+  userId: 'U-hostile-clarify',
+  client: hostileClient(clarifyUpdates, []),
+});
+assert(clarifyUpdates.at(-1)?.text === 'Which one? &lt;!channel&gt; &lt;@U1&gt;', 'clarifying-question fallback text escapes the model-written question');
+
+appendToHistory('hostile-follow-up-thread', [
+  { role: 'user', content: 'Zapier tenant toggle' },
+  { role: 'assistant', content: 'The channel tenant toggle is still off.' },
+]);
+hostileResponses.push(
+  anthropicMock('{"cleaned_question":"is the toggle still off","intent":"troubleshooting","entities":{"integration":"Zapier","error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":"toggle"},"question_confidence":"high","clarifying_question":null,"search_plan":{"sources":[{"name":"slack","priority":"high","query":"zapier toggle"}],"rationale":"r"}}'),
+  anthropicMock('{"sufficient":true,"rationale":"good","refined_plan":null}'),
+  anthropicMock('{"issue_title":"Zapier toggle","integration_type":"Zapier","confidence":"medium","diagnosis":"The <!channel> tenant toggle is still off.","steps":[{"num":1,"title":"Recheck the toggle","detail":"Confirm the tenant toggle is on.","tag":"verify"}],"involvement":{"needed":false,"who":null,"reason":null,"channel":null},"slack_refs":[],"atlassian_refs":[],"kb_refs":[],"sources_used":["slack"]}'),
+);
+const hostileFollowUpUpdates = [];
+await handleQuery({
+  rawText: '<@UBOT> Is the toggle still off?',
+  channelId: 'C123',
+  threadTs: 'hostile-follow-up-thread',
+  userId: 'U-hostile-follow',
+  client: hostileClient(hostileFollowUpUpdates, []),
+});
+assert(hostileFollowUpUpdates.at(-1)?.text === 'The &lt;!channel&gt; tenant toggle is still off.', 'follow-up thread fallback text escapes the model-written diagnosis');
+
+setCached('hostile cache hit query', { ...sampleJson, issue_title: 'Hook <!channel> down' });
+const cacheHitPosts = [];
+await handleQuery({
+  rawText: '<@UBOT> hostile cache hit query',
+  channelId: 'C123',
+  threadTs: 'hostile-cache-thread',
+  userId: 'U-hostile-cache',
+  client: hostileClient([], cacheHitPosts),
+});
+assert(cacheHitPosts.at(-1)?.text === 'Troubleshooting steps for: Hook &lt;!channel&gt; down', 'cache-hit fallback text escapes the cached title');
+deleteCache('hostile cache hit query');
+assert(hostileResponses.length === 0, 'the hostile fallback tests used every queued model reply');
+globalThis.fetch = hostileFetch;
+if (hostileApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+else process.env.ANTHROPIC_API_KEY = hostileApiKey;
+
 appendToHistory('follow-up-messaging', [
   { role: 'user', content: 'Zapier API access is off' },
   { role: 'assistant', content: 'Enable API access for the tenant.' },
