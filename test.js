@@ -188,7 +188,6 @@ assert(SONNET_MODEL === 'integrationsbot-internal/chat-model', 'the answer uses 
   }
 }
 
-// ── 1. Accounting Filter ─────────────────────────────────────────────────────
 console.log('\n🔹 Accounting Filter');
 
 assert(isAccountingTopic('How do I connect QuickBooks?') === true, 'Detects QuickBooks');
@@ -212,7 +211,6 @@ assert(isAccountingTopic('customer has zero Angi leads syncing') === false, 'zer
 assert(isAccountingTopic('netsuitething not syncing') === false, 'netsuite word boundary: netsuitething must not match');
 assert(isAccountingTopic('quickbooksreader tool installed') === false, 'quickbooks word boundary: quickbooksreader must not match');
 
-// ── 2. Claude Response Parsing ───────────────────────────────────────────────
 console.log('\n🔹 Claude Response Parsing');
 
 const sampleJson = {
@@ -431,9 +429,6 @@ const clarifyNullConf = { clarifying_question: 'Any question?', confidence: null
 const clarifyNullSummary = summarizeResultForHistory(clarifyNullConf);
 assert(!clarifyNullSummary.includes('Confidence:'), 'null confidence suppresses confidence/sources line');
 
-// ── 3. Block Kit Builders ────────────────────────────────────────────────────
-console.log('\n🔹 Block Kit Builders');
-
 // ── Slack mrkdwn safety ──────────────────────────────────────────────────────
 console.log('\n🔹 Slack mrkdwn safety');
 
@@ -463,6 +458,8 @@ assert(sensitiveKb.sensitive === true, 'KB refs with sensitive titles stay sensi
 const spoofedKb = classifySourceRef({ url: 'https://evil.test/help.servicetitan.com/private', title: 'Customer incident runbook' });
 assert(spoofedKb.sensitive === true, 'substring-spoofed KB URL does not bypass sensitivity checks');
 assert(sourcePolicy.filterRefsForRole === undefined, 'source-policy exports no filterRefsForRole');
+
+console.log('\n🔹 Legacy answer card');
 
 const dangerousResponseBlocks = buildResponseBlocks({
   issue_title: 'Safe title',
@@ -872,7 +869,6 @@ assert(dmActions.elements.at(-1).text.text === '💬 New chat', 'New chat button
 const nonDmActions = responseBlocks.find(b => b.type === 'actions');
 assert(!nonDmActions.elements.some(e => e.action_id === 'new_chat'), 'isDm: false (default) has no new_chat button');
 
-// ── 3a. Intent-driven card ───────────────────────────────────────────────────
 console.log('\n🔹 Intent-driven card');
 
 const STEP_LINE = /^(🔵|🟠|🟢|🔴|⚪) /u;
@@ -1085,7 +1081,6 @@ for (const intent of ['how-to', 'troubleshooting']) {
   assert(!cardActionIds(card).includes('view_full_steps_modal'), `${intent} honest handoff: no Full steps button`);
 }
 
-// ── 3b. Welcome Card & Session Card ──────────────────────────────────────────
 console.log('\n🔹 Welcome Card & Session Card');
 
 const welcomeBlocks = buildWelcomeCard();
@@ -1105,7 +1100,6 @@ const sessionActions = sessionBlocks.find(b => b.type === 'actions');
 assert(sessionActions.elements[0].action_id === 'start_chat_thread', 'session card button action_id is start_chat_thread');
 assert(sessionActions.elements[0].text.text === '💬 Ask an integration question', 'session card button text correct');
 
-// ── 4. Cache ─────────────────────────────────────────────────────────────────
 console.log('\n🔹 Cache');
 
 // Cache miss
@@ -1139,7 +1133,6 @@ setCached('normalise delete', sampleJson);
 deleteCache('  NORMALISE   DELETE  ');
 assert(getCached('normalise delete') === null, 'deleteCache normalises key');
 
-// ── 6. Edge Cases ────────────────────────────────────────────────────────────
 console.log('\n🔹 Edge Cases');
 
 // Empty steps
@@ -1187,14 +1180,12 @@ assert(wrongAnswerValueFor(shortWrongQuery) === JSON.stringify({
   integrationType: encodeURIComponent(sampleJson.integration_type.slice(0, 50)),
 }), 'wrong_answer_modal value for a short ASCII query is unchanged');
 
-// ── 7. Feedback Module ───────────────────────────────────────────────────────
 console.log('\n🔹 Feedback Module');
 
 // Test: query with only short words (≤3 chars) — all words filtered, returns empty
 const shortWordFeedback = await getRelevantFeedback('it is ok');
 assert(shortWordFeedback.length === 0, 'Short-word query matches nothing (all words ≤3 chars filtered)');
 
-// ── 8. Conversation History ───────────────────────────────────────────────────
 console.log('\n🔹 Conversation History');
 
 // Miss — no history yet
@@ -1235,7 +1226,6 @@ assert(hCap.length === 20, `Max 20 messages enforced (got ${hCap?.length})`);
 pruneConversations();
 assert(getHistory('ts-001') !== null, 'pruneConversations keeps fresh entries');
 
-// ── 9. Case-owner contract (no role detection) ────────────────────────────────
 console.log('\n🔹 Case-owner contract');
 
 const requestCtx = withRequestContext(
@@ -1458,7 +1448,6 @@ const failedSaveDm = feedbackSubmissionCalls.find(([kind, payload]) => kind === 
 assert(failedSaveDm?.[1]?.text?.includes("couldn't save your feedback"), 'feedback submission helper DMs controlled save failure message');
 assert(feedbackSubmissionCalls.filter(([kind]) => kind === 'chat.postMessage').length === 1, 'feedback submission helper skips success confirmation when save fails');
 
-// ── 10. Help Blocks ───────────────────────────────────────────────────────────
 console.log('\n🔹 Help Blocks');
 
 const helpBlocks = buildHelpBlocks();
@@ -1471,7 +1460,6 @@ assert(helpBlocks.some(b => b.text?.text?.includes('accounting')), 'help blocks 
 assert(helpBlocks.some(b => b.type === 'context'), 'help blocks have context footer');
 assert(helpBlocks.every(b => b.type === 'header' || b.type === 'section' || b.type === 'context'), 'help blocks contain only valid block types');
 
-// ── 11. Sources Modal ─────────────────────────────────────────────────────────
 console.log('\n🔹 Sources Modal');
 
 // Modal with all three source types
@@ -1535,7 +1523,6 @@ assert(!unsafeSourcesText.includes('<https://evil.test'), 'unsafe source URL is 
 assert(unsafeSourcesText.includes('&lt;@U123&gt;'), 'unsafe source title is escaped');
 assert(unsafeSourcesText.includes('&lt;#C123&gt;'), 'unsafe source channel is escaped');
 
-// ── 12. Sources Button in buildResponseBlocks ─────────────────────────────────
 console.log('\n🔹 Sources Button');
 
 // Sources button appears when refs are present
@@ -1594,7 +1581,6 @@ assert(parsedValue.atlassian_refs.length >= 1 && parsedValue.atlassian_refs.leng
 assert(parsedValue.kb_refs.length >= 1 && parsedValue.kb_refs.length <= 3, 'kb_refs capped to 1–3 entries in button value');
 assert(manySourcesBtn.value.length <= 2000, 'Button value within Slack 2000-char limit');
 
-// ── 13. KB Search ─────────────────────────────────────────────────────────────
 console.log('\n🔹 KB Search');
 
 // Returns null when ANTHROPIC_API_KEY is not set (will not be set in CI)
@@ -1604,7 +1590,6 @@ const kbResult = await searchKnowledgeBase('zapier api access not working');
 assert(kbResult === null, 'searchKnowledgeBase returns null when env vars not set');
 if (_savedKbApiKey) process.env.ANTHROPIC_API_KEY = _savedKbApiKey;
 
-// ── 14. Knowledge Writer ─────────────────────────────────────────────────────
 console.log('\n🔹 Knowledge Writer');
 
 const TEST_KB = join(testDataDir, '__test-knowledge.md');
@@ -1669,7 +1654,6 @@ _setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 
 try { await writeFile(TEST_KB, '', 'utf-8'); } catch { /* ok */ }
 
-// ── 15. Nominations ──────────────────────────────────────────────────────────
 console.log('\n🔹 Nominations');
 
 const nomRecord = {
@@ -2029,7 +2013,6 @@ await rm(nominationEscapeKb, { force: true });
 _setStoreForTest(join(testDataDir, 'nominations-pending.json'));
 delete process.env.FEEDBACK_REVIEW_CHANNEL_ID;
 
-// ── 17. buildFollowUpBlocks — label param ─────────────────────────────────────
 console.log('\n🔹 buildFollowUpBlocks — label param');
 
 const followUpDefault = buildFollowUpBlocks('Some text');
@@ -2041,7 +2024,6 @@ const followUpLabeledCtx = followUpLabeled.find(b => b.type === 'context');
 assert(followUpLabeledCtx.elements[0].text === '_Diagnosing…_', 'buildFollowUpBlocks: custom label rendered');
 assert(followUpLabeled.find(b => b.type === 'section').text.text === 'Diagnosing text', 'buildFollowUpBlocks: text unchanged with label');
 
-// ── 20. buildResponseBlocks — diagnosis + chips + channel post button ──────────
 console.log('\n🔹 buildResponseBlocks — new fields');
 
 // Research summary present when diagnosis is set
@@ -5929,6 +5911,7 @@ assert(hostileJson.includes('A&amp;B &lt;@U123&gt;'), 'modals keep the escaped m
 assert(!hostileJson.includes('CPRIV'), 'full steps modal does not link a private Slack ref');
 
 // ── card store ───────────────────────────────────────────────────────────────
+console.log('\n🔹 Card store');
 const storeView = { issue_title: 'Stored card', _originalQuery: 'the asker question' };
 const storeId = rememberCard(storeView);
 assert(/^[0-9a-f]{12}$/.test(storeId), 'card store: rememberCard returns a 12 lowercase hex id');
@@ -5996,6 +5979,7 @@ for (const intent of ['how-to', 'troubleshooting']) {
 forgetCard(roundTripId);
 
 // ── step numbers are escaped on every card and modal ────────────────────────
+console.log('\n🔹 Step number escaping');
 const hostileNumSteps = [
   { num: '<!channel>', title: 'Ping everyone', detail: 'Open the admin portal. Then save.', tag: 'action' },
   { num: undefined, title: 'No number', detail: 'Confirm the change. Then tell the customer.', tag: 'verify' },
