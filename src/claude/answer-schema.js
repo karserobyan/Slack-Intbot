@@ -40,10 +40,6 @@ export const RESOLVER_FIELDS = Object.freeze([
 /** Reply JSON. The only key Reply may emit. */
 export const REPLY_FIELDS = Object.freeze(['customer_message']);
 
-export const STEP_FIELDS = Object.freeze(['num', 'title', 'detail', 'tag']);
-
-export const INVOLVEMENT_FIELDS = Object.freeze(['needed', 'who', 'reason', 'channel']);
-
 /**
  * Role-mode keys. A resolver result, a reply result, and the merged
  * pipeline answer must not contain these. Tests fail when any are present.
