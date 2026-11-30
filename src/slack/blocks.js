@@ -609,7 +609,7 @@ export function buildFollowUpBlocks(text, { label = 'Follow-up' } = {}) {
     },
     {
       type: 'section',
-      text: { type: 'mrkdwn', text },
+      text: { type: 'mrkdwn', text: clamp(escapeMrkdwn(text)) },
     },
   ];
 }

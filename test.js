@@ -437,6 +437,9 @@ assert(safeSlackLink('https://slack.com/archives/C123/p456', 'Slack') === 'Slack
 assert(safeSlackLink('https://evil.test/x', 'Bad <label>') === 'Bad &lt;label&gt;', 'safeSlackLink rejects unknown hosts');
 assert(safeSlackLink('http://help.servicetitan.com/article', 'KB') === 'KB', 'safeSlackLink rejects non-HTTPS allowlisted hosts');
 assert(safeSlackLink('not a url', 'Broken <label>') === 'Broken &lt;label&gt;', 'safeSlackLink rejects invalid URLs');
+const dangerousClarify = buildFollowUpBlocks(`Which one? <!channel> <@U123> ${DANGEROUS_TEXT}`).find(b => b.type === 'section').text.text;
+assert(dangerousClarify === `Which one? &lt;!channel&gt; &lt;@U123&gt; ${DANGEROUS_ESCAPED}`, 'buildFollowUpBlocks escapes model-written clarifying question');
+assert(buildFollowUpBlocks('x'.repeat(5000)).find(b => b.type === 'section').text.text.length <= 2900, 'buildFollowUpBlocks clamps an over-long clarifying question');
 
 // ── Source sensitivity policy ────────────────────────────────────────────────
 console.log('\n🔹 Source sensitivity policy');
