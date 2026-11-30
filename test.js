@@ -104,6 +104,12 @@ import { _setKnowledgeFileForTest } from './src/slack/knowledge.js';
 // The ignored local data/knowledge.md would otherwise feed the pipeline tests' evidence.
 _setKnowledgeFileForTest(join(tmpdir(), 'intbot-test-no-such-dir', 'knowledge.md'));
 
+// Feedback and the knowledge writer must never touch the real data/ files.
+const testDataDir = await mkdtemp(join(tmpdir(), 'intbot-test-data-'));
+_setFeedbackStorageForTest({ dir: testDataDir });
+const hermeticKbFile = join(testDataDir, 'knowledge-writer-default.md');
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
+
 let passed = 0;
 let failed = 0;
 
@@ -1267,9 +1273,6 @@ assert(requestCtx._originalQuery === 'q', 'withRequestContext still sets _origin
 // ── Feedback Moderation ───────────────────────────────────────────────────
 console.log('\n🔹 Feedback Moderation');
 
-const testDataDir = await mkdtemp(join(tmpdir(), 'intbot-test-data-'));
-_setFeedbackStorageForTest({ dir: testDataDir });
-
 // saveFeedback should write to pending, NOT active
 const testRecord = await saveFeedback({
   query: 'zapier test query for moderation',
@@ -1693,7 +1696,7 @@ await writeFile(DEFAULT_KB_TEST, '## Zapier\n\n- [kb, 2026-01-01] Default title 
 _setKnowledgeWriterDefaultFileForTest(DEFAULT_KB_TEST);
 assert(await hasKbUrl('https://help.servicetitan.com/default-kb') === true, 'hasKbUrl defaults to the test-overridable knowledge file');
 assert(await hasIssueTitle('Zapier', 'Default title') === true, 'hasIssueTitle defaults to the test-overridable knowledge file');
-_setKnowledgeWriterDefaultFileForTest(null);
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 
 try { await writeFile(TEST_KB, '', 'utf-8'); } catch { /* ok */ }
 
@@ -1787,7 +1790,7 @@ _setKnowledgeWriterFailureForTest(false);
 assert(nominationRejected, 'approveNomination rejects when knowledge write fails');
 const stillPending = await approveNomination(failingNomination.id, nomFailClient, 'Reviewer');
 assert(stillPending?.id === failingNomination.id, 'nomination remains pending after failed knowledge write');
-_setKnowledgeWriterDefaultFileForTest(null);
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 await rm(nomFailFile, { force: true });
 await rm(nomFailKb, { force: true });
 
@@ -1809,7 +1812,7 @@ assert(duplicateApproved?.id === duplicateNomination.id, 'approveNomination succ
 _setStoreForTest(nomDupFile);
 const duplicateGoneAfter = await approveNomination(duplicateNomination.id, nomDupClient, 'Reviewer');
 assert(duplicateGoneAfter === null, 'duplicate nomination approval clears pending state');
-_setKnowledgeWriterDefaultFileForTest(null);
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 await rm(nomDupFile, { force: true });
 await rm(nomDupKb, { force: true });
 
@@ -2051,7 +2054,7 @@ await rejectNomination(nominationForReject.id, nominationEscapeClient, DANGEROUS
 const rejectedNominationJson = JSON.stringify(nominationUpdateCalls.at(-1));
 assert(!rejectedNominationJson.includes(DANGEROUS_TEXT), 'rejectNomination review update escapes dangerous reviewer and nomination text');
 assert(rejectedNominationJson.includes(DANGEROUS_ESCAPED), 'rejectNomination keeps escaped dangerous text visible');
-_setKnowledgeWriterDefaultFileForTest(null);
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 await rm(nominationEscapeFile, { force: true });
 await rm(nominationEscapeKb, { force: true });
 _setStoreForTest(join(testDataDir, 'nominations-pending.json'));
@@ -3429,8 +3432,8 @@ if (oldDraftBot === undefined) delete process.env.SLACK_BOT_TOKEN;
 else process.env.SLACK_BOT_TOKEN = oldDraftBot;
 
 // — auto-answer docs/config expectations —
-const readmeText = await readFile('README.md', 'utf-8');
-const envExampleText = await readFile('.env.example', 'utf-8');
+const readmeText = await readFile(new URL('./README.md', import.meta.url), 'utf-8');
+const envExampleText = await readFile(new URL('./.env.example', import.meta.url), 'utf-8');
 assert(readmeText.includes('message.channels'), 'README documents message.channels for auto-answer');
 assert(readmeText.includes('channels:read'), 'README documents channels:read for auto-answer');
 assert(readmeText.includes('channels:history'), 'README documents channels:history for auto-answer');
