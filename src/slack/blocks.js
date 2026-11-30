@@ -842,10 +842,6 @@ export function buildAutoAnswerBlocks({ originalUrl, sourceChannelId, originalUs
   return blocks;
 }
 
-function capitalizeFirst(s) {
-  return s ? s[0].toUpperCase() + s.slice(1) : s;
-}
-
 const TOOL_LABEL = { kb: 'Team KB', confluence: 'Confluence', jira: 'Jira' };
 const KNOWN_TOOLS = ['kb', 'confluence', 'jira'];
 const DEFAULT_STATUS = '_Searching Confluence, Jira, Slack, and team KB_';
