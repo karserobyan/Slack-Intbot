@@ -3163,6 +3163,17 @@ const firstAskResult = await runPipeline({ rawQuery: 'vague', allowClarify: true
 assert(firstAskResult.clarifying_question === 'Which integration?', 'allowClarify:true (initial turn) still asks exactly one clarifying question');
 assert(stepCounter === 1, 'clarify shortcut still short-circuits before search when allowed');
 
+for (const [label, clarify] of [['null', 'null'], ['blank', '"   "']]) {
+  stepCounter = 0;
+  sequenceResponses.length = 0;
+  sequenceResponses.push(
+    anthropicMock(`{"cleaned_question":"vague","intent":"unclear","entities":{"integration":null,"error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":null},"question_confidence":"low","clarifying_question":${clarify},"search_plan":null}`),
+  );
+  globalThis.fetch = passThroughFetch;
+  const missingAsk = await runPipeline({ rawQuery: 'vague', allowClarify: true });
+  assert(missingAsk.clarifying_question === 'Could you add a bit more detail about which integration this is and what you are seeing?', `low confidence with a ${label} clarifying_question asks a generic question`);
+}
+
 // Test F: clarifying-only resolver on capped follow-up → coerce to escalate-style best effort
 stepCounter = 0;
 sequenceResponses.length = 0;

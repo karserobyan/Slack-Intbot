@@ -10,6 +10,7 @@ import { listPostableChannels, settleInvolvement } from '../slack/handoff-channe
 import { applyGrounding, evidenceWords } from './grounding.js';
 
 const HARD_CAP_MS = 60000;
+const GENERIC_CLARIFYING_QUESTION = 'Could you add a bit more detail about which integration this is and what you are seeing?';
 
 const FALLBACK_REASON = 'Not enough detail to answer yet. Name the integration and what you are seeing.';
 
@@ -105,7 +106,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
     if (interp.question_confidence === 'low' && allowClarify) {
       console.info(`[pipeline] shortcut=clarifying interpreter=${timings.interpreter}ms total=${Date.now() - t0}ms`);
       return {
-        clarifying_question: interp.clarifying_question,
+        clarifying_question: String(interp.clarifying_question ?? '').trim() ? interp.clarifying_question : GENERIC_CLARIFYING_QUESTION,
         cleaned_question: interp.cleaned_question,
       };
     }
