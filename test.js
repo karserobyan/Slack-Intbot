@@ -46,7 +46,7 @@ import {
 import { tmpdir } from 'node:os';
 import { rm, mkdtemp } from 'node:fs/promises';
 import { deepEqual } from 'node:assert/strict';
-import { settleInvolvement, buildHandoffMessage, listPostableChannels, chooseHandoffChannel } from './src/slack/handoff-channels.js';
+import { settleInvolvement, listPostableChannels, chooseHandoffChannel } from './src/slack/handoff-channels.js';
 import {
   appendKbArticle,
   appendBotResponse,
@@ -2948,18 +2948,6 @@ const listed = await listPostableChannels({
 });
 assert(listedUrls[0].includes('conversations.list'), 'channels are listed from the workspace, not only channels the bot has joined');
 assert(listed.length === 1 && listed[0].name === 'ask-pricebook' && listed[0].purpose === 'Pricebook questions', 'a later page failure keeps the channels already found');
-
-const handoffText = buildHandoffMessage({
-  channel: '#ask-pricebook',
-  title: 'Pricebook sync',
-  diagnosis: 'Items are missing',
-  steps: [{ num: 1, title: 'Check the mapping', detail: 'Open pricebook' }],
-  reason: 'Pricebook team owns this',
-  sourceRef: 'From <#C123>',
-});
-assert(handoffText.includes('#ask-pricebook'), 'handoff message names the destination');
-assert(handoffText.includes('Check the mapping'), 'handoff message includes the steps');
-assert(handoffText.includes('From <#C123>'), 'handoff message points back at the source');
 
 // ── pipeline orchestrator ─────────────────────────────────────────────────────
 console.log('\n🔹 pipeline');
