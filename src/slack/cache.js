@@ -1,5 +1,5 @@
 /**
- * In-memory LRU-style cache for Claude responses.
+ * In-memory FIFO cache for Claude responses (hits do not reorder entries).
  *
  * Key design:
  * - TTL: 1 hour (configurable via CACHE_TTL_MS env var)

@@ -80,24 +80,25 @@ function stripRetiredFields(parsed) {
   return parsed;
 }
 
-/**
- * Resolver stage. Produces diagnosis + steps + involvement for the case owner.
- * No role, no agentName. Research is already in the context blocks.
- *
- * @param {object} args
- * @param {string} args.cleanedQuestion
- * @param {object} args.searchResults - { kb, confluence, jira, slack }, each {text,refs,priority}|null
- * @param {string|null} args.teamKnowledge
- * @param {string} args.feedbackContext
- * @param {AbortSignal} [args.signal]
- * @returns {Promise<object>} Parsed resolver JSON with retired/non-model fields stripped.
- */
 function formatPriorCase(threadHistory) {
   if (!Array.isArray(threadHistory) || threadHistory.length === 0) return '';
   const lines = threadHistory.slice(-8).map((turn) => `${turn.role}: ${String(turn.content ?? '').slice(0, 800)}`);
   return `[PRIOR CASE]\n${lines.join('\n')}\n[/PRIOR CASE]\n\n`;
 }
 
+/**
+ * Resolver stage. Produces diagnosis + steps + involvement for whoever asked.
+ * Research is already in the context blocks.
+ *
+ * @param {object} args
+ * @param {string} args.cleanedQuestion
+ * @param {object} args.searchResults - { kb, confluence, jira, slack }, each {text,refs,priority}|null
+ * @param {string|null} args.teamKnowledge
+ * @param {string} args.feedbackContext
+ * @param {Array<{role: string, content: string}>} [args.threadHistory]
+ * @param {AbortSignal} [args.signal]
+ * @returns {Promise<object>} Parsed resolver JSON with retired/non-model fields stripped.
+ */
 export async function runResolver({
   cleanedQuestion,
   searchResults,

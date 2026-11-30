@@ -217,7 +217,7 @@ rl.on('line', async (input) => {
         });
 
         console.log(`\n${GREEN}✅ Feedback saved!${RESET} (${record.id})`);
-        console.log(`${DIM}The bot will use this correction for future similar queries.${RESET}\n`);
+        console.log(`${DIM}Saved for moderator review. It only affects answers after a moderator approves it in Slack.${RESET}\n`);
         rl.prompt();
       });
     });

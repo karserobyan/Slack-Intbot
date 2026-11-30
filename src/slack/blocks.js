@@ -159,14 +159,6 @@ function handoffDraftText(data) {
   return clamp(`*Draft*\n${parts.join('\n\n')}`);
 }
 
-/**
- * Builds the Block Kit payload for a successful (non-accounting) response.
- * Stays well under Slack's 50-block limit by capping steps and refs.
- *
- * @param {object} data - Parsed Claude response
- * @returns {Array} Slack blocks array
- */
-
 // Builds the Sources button JSON value, fitting as many refs as possible within
 // Slack's 2000-char button value limit. Tries 3 entries per type, falls back to 2 or 1.
 function _buildSourcesButtonValue(slack_refs, atlassian_refs, kb_refs, diagnosis = null) {
@@ -228,6 +220,14 @@ function handoffContextBlock(involvement) {
   };
 }
 
+/**
+ * Builds the Block Kit payload for a successful (non-accounting) response.
+ * Stays well under Slack's 50-block limit by capping steps and refs.
+ *
+ * @param {object} data - Parsed Claude response
+ * @param {{ isDm?: boolean }} [options]
+ * @returns {Array} Slack blocks array
+ */
 export function buildResponseBlocks(data, { isDm = false } = {}) {
   const blocks = [];
   const conf = CONFIDENCE_META[data.confidence] ?? CONFIDENCE_META.medium;
@@ -249,6 +249,7 @@ export function buildResponseBlocks(data, { isDm = false } = {}) {
     return blocks;
   }
 
+  // 2. Research summary
   const honestHandoff = isHonestHandoff(data);
   const summary = honestHandoff
     ? '*Research*\nNo direct match found.'
@@ -283,7 +284,7 @@ export function buildResponseBlocks(data, { isDm = false } = {}) {
     }
   }
 
-  // 7. Action buttons
+  // 5. Action buttons
   const actionElements = [wrongAnswerButton(data)];
   const sources = sourcesButton(data, slackRefs, atlassianRefs, kbRefs);
   if (sources) actionElements.push(sources);
@@ -531,12 +532,12 @@ export function buildThinkingBlocks(_query, { followUp = false } = {}) {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: '*⚙️ Looking into this…*\n○ Team KB\n○ Confluence\n○ Jira',
+        text: '*⚙️ Looking into this…*\n○ Help center\n○ Confluence\n○ Jira',
       },
     },
     {
       type: 'context',
-      elements: [{ type: 'mrkdwn', text: '_Searching Confluence, Jira, Slack, and team KB_' }],
+      elements: [{ type: 'mrkdwn', text: '_Searching Confluence, Jira, Slack, and the help center_' }],
     },
   ];
 }
@@ -622,11 +623,9 @@ export function buildFeedbackModal(context) {
 }
 
 /**
- * Builds Block Kit blocks for a follow-up conversational reply.
- * Middle-ground format: context label + markdown-enabled body.
- * Lighter than the initial structured response but clearly formatted.
+ * Builds the clarifying-question card: a context label + the escaped question.
  *
- * @param {string} text - Claude's plain text follow-up reply
+ * @param {string} text - The interpreter's clarifying question
  * @returns {Array} Slack blocks array
  */
 export function buildFollowUpBlocks(text, { label = 'Follow-up' } = {}) {
@@ -688,7 +687,7 @@ export function buildHelpBlocks() {
 }
 
 /**
- * Builds the Sources modal shown when an agent clicks 📎 Sources.
+ * Builds the Sources modal shown when an agent clicks 🔍 Sources.
  * Groups refs by type: Slack, Atlassian (Confluence + Jira), Knowledge Base.
  *
  * @param {object} data - { diagnosis, slack_refs, atlassian_refs, kb_refs }
@@ -869,9 +868,9 @@ export function buildAutoAnswerBlocks({ originalUrl, sourceChannelId, originalUs
   return blocks;
 }
 
-const TOOL_LABEL = { kb: 'Team KB', confluence: 'Confluence', jira: 'Jira' };
+const TOOL_LABEL = { kb: 'Help center', confluence: 'Confluence', jira: 'Jira' };
 const KNOWN_TOOLS = ['kb', 'confluence', 'jira'];
-const DEFAULT_STATUS = '_Searching Confluence, Jira, Slack, and team KB_';
+const DEFAULT_STATUS = '_Searching Confluence, Jira, Slack, and the help center_';
 
 function truncateQuery(q, max = 60) {
   if (!q) return '';

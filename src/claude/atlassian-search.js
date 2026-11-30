@@ -28,7 +28,7 @@ function credentials(product) {
   if (!email || !token) {
     if (!missingAuthWarned) {
       missingAuthWarned = true;
-      console.warn('[atlassian] ATLASSIAN_EMAIL or an Atlassian API token is missing — Confluence and Jira search is off');
+      console.warn(`[atlassian] Atlassian credentials missing for ${product === 'confluence' ? 'Confluence' : 'Jira'} (ATLASSIAN_EMAIL or its API token) — that search is off`);
     }
     return null;
   }

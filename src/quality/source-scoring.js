@@ -58,7 +58,7 @@ function hostnameFromUrl(value) {
 
 function inferSensitivity(value) {
   const raw = String(value.sensitivity ?? '').trim().toLowerCase();
-  // Older shadow rows used specialist_only for this same internal label.
+  // specialist_only is the retired name for this same internal label.
   if (raw === 'internal' || raw === 'specialist_only' || value.sensitive === true) return 'internal';
   const classified = classifySourceRef({
     type: value.type ?? value.source,

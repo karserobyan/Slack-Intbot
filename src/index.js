@@ -267,10 +267,10 @@ app.receiver?.router?.get?.('/health', (_req, res) => {
     }
   }
 
-  const hasMcpSlack = Boolean(process.env.SLACK_USER_TOKEN && process.env.SLACK_USER_TOKEN !== 'xoxp-replace-me');
+  const hasSlackSearch = Boolean(process.env.SLACK_USER_TOKEN && process.env.SLACK_USER_TOKEN !== 'xoxp-replace-me');
   const hasAtlassianApi = Boolean(process.env.ATLASSIAN_EMAIL && (process.env.ATLASSIAN_API_TOKEN || process.env.ATLASSIAN_CONFLUENCE_API_TOKEN || process.env.ATLASSIAN_JIRA_API_TOKEN));
   app.logger.info(
-    `[startup] Search: Slack MCP=${hasMcpSlack ? '✅' : '❌ (set SLACK_USER_TOKEN)'}  Atlassian REST=${hasAtlassianApi ? '✅' : '❌ (set ATLASSIAN_EMAIL and a scoped API token)'}`,
+    `[startup] Search: Slack search=${hasSlackSearch ? '✅' : '❌ (set SLACK_USER_TOKEN)'}  Atlassian REST=${hasAtlassianApi ? '✅' : '❌ (set ATLASSIAN_EMAIL and a scoped API token)'}`,
   );
 })();
 

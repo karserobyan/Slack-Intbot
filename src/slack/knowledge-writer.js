@@ -3,11 +3,12 @@
  * Appends entries to data/knowledge.md with deduplication.
  *
  * Entry types:
- *   [kb, YYYY-MM-DD]   — auto-saved KB article from kb-search (Anthropic web_search)
+ *   [kb, YYYY-MM-DD]   — auto-saved KB article from kb-search (web_search through the AI Gateway)
  *   [auto, YYYY-MM-DD] — moderator-approved bot response nomination
  *
  * All writes serialised via _writeQueue to prevent concurrent write races.
- * Slack alert sent to the configured feedback channel on every successful write.
+ * Slack alert sent to the configured feedback channel only when a Slack client is
+ * passed (nomination approvals); pipeline KB auto-saves pass none and never alert.
  */
 
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';

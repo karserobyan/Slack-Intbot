@@ -6,7 +6,7 @@
  * - Max messages: 20 per thread (caps token cost on long conversations)
  * - Key: Slack thread timestamp (threadTs)
  * - Message format: { role: 'user' | 'assistant', content: string }
- *   — matches the Anthropic messages API format directly
+ *   — the interpreter and resolver flatten it to text in their prompts
  */
 
 const TTL_MS = parseInt(process.env.CONVERSATION_TTL_MS ?? String(4 * 60 * 60 * 1000), 10) || 4 * 60 * 60 * 1000;
