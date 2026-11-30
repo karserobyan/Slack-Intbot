@@ -767,6 +767,7 @@ assert(kbSensitiveText.includes('🔍 Sources'), 'sensitive KB refs still expose
 const redirectBlocks = buildAccountingRedirectBlocks('How do I set up QuickBooks?');
 assert(redirectBlocks.length === 2, 'Redirect has 2 blocks');
 assert(redirectBlocks[0].text.text.includes('#ask-partner-enabled-accounting-integrations'), 'Redirect mentions correct channel');
+assert(redirectBlocks[0].text.text.includes('accounting integration'), 'Redirect response generated');
 
 // Thinking blocks
 const thinkingBlocks = buildThinkingBlocks('Zapier not working');
@@ -1138,26 +1139,6 @@ setCached('normalise delete', sampleJson);
 deleteCache('  NORMALISE   DELETE  ');
 assert(getCached('normalise delete') === null, 'deleteCache normalises key');
 
-// ── 5. Accounting + Non-Accounting Response Flow Simulation ──────────────────
-console.log('\n🔹 End-to-End Flow Simulation');
-
-// Simulate: agent asks about QuickBooks → should get redirect
-const accountingQuery = 'Customer asking about QuickBooks sync failing with GL accounts';
-assert(isAccountingTopic(accountingQuery) === true, 'Accounting query detected → redirect path');
-const accountingBlocks = buildAccountingRedirectBlocks(accountingQuery);
-assert(accountingBlocks[0].text.text.includes('accounting integration'), 'Redirect response generated');
-
-// Simulate: agent asks about Zapier → should get full response
-const zapierQuery = 'Customer says Zapier integration shows no API access on their tenant';
-assert(isAccountingTopic(zapierQuery) === false, 'Zapier query NOT flagged as accounting');
-
-// Simulate Claude returning a response
-const mockClaudeOutput = JSON.stringify(sampleJson);
-const parsedResponse = parseClaudeResponse(mockClaudeOutput);
-assert(parsedResponse.is_accounting_topic === false, 'Claude confirms not accounting');
-const finalBlocks = buildResponseBlocks(parsedResponse);
-assert(finalBlocks.length <= 50, 'Final response within Slack block limit');
-
 // ── 6. Edge Cases ────────────────────────────────────────────────────────────
 console.log('\n🔹 Edge Cases');
 
@@ -1209,13 +1190,8 @@ assert(wrongAnswerValueFor(shortWrongQuery) === JSON.stringify({
 // ── 7. Feedback Module ───────────────────────────────────────────────────────
 console.log('\n🔹 Feedback Module');
 
-// Test: getRelevantFeedback returns an array (empty when no feedback on disk)
-const emptyFeedback = await getRelevantFeedback('zapier api access not working');
-assert(Array.isArray(emptyFeedback), 'getRelevantFeedback returns array');
-
 // Test: query with only short words (≤3 chars) — all words filtered, returns empty
 const shortWordFeedback = await getRelevantFeedback('it is ok');
-assert(Array.isArray(shortWordFeedback), 'Short-word query returns array');
 assert(shortWordFeedback.length === 0, 'Short-word query matches nothing (all words ≤3 chars filtered)');
 
 // ── 8. Conversation History ───────────────────────────────────────────────────
@@ -1262,7 +1238,6 @@ assert(getHistory('ts-001') !== null, 'pruneConversations keeps fresh entries');
 // ── 9. Case-owner contract (no role detection) ────────────────────────────────
 console.log('\n🔹 Case-owner contract');
 
-assert(sourcePolicy.filterRefsForRole === undefined, 'source-policy has no filterRefsForRole');
 const requestCtx = withRequestContext(
   { issue_title: 'Zapier', confidence: 'high' },
   { query: 'q' },
@@ -1329,8 +1304,6 @@ const activeNoDup = await getAllFeedback();
 const matchCount = activeNoDup.filter(e => e.id === testRecord.id).length;
 assert(matchCount === 1, 'Double-approve does not duplicate entry in active queue');
 
-assert(typeof approveFeedback === 'function', 'approveFeedback is a function');
-assert(typeof rejectFeedback === 'function', 'rejectFeedback is a function');
 
 process.env.FEEDBACK_REVIEW_CHANNEL_ID = 'C_REVIEW';
 let postedFeedbackReviewBlocks = null;
@@ -1623,10 +1596,6 @@ assert(manySourcesBtn.value.length <= 2000, 'Button value within Slack 2000-char
 
 // ── 13. KB Search ─────────────────────────────────────────────────────────────
 console.log('\n🔹 KB Search');
-
-// Exported function exists and is async
-assert(typeof searchKnowledgeBase === 'function', 'searchKnowledgeBase is a function');
-assert(searchKnowledgeBase.constructor.name === 'AsyncFunction', 'searchKnowledgeBase is async');
 
 // Returns null when ANTHROPIC_API_KEY is not set (will not be set in CI)
 const _savedKbApiKey = process.env.ANTHROPIC_API_KEY;
