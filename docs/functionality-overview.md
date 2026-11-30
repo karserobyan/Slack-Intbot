@@ -96,13 +96,13 @@ IntegrationsBot is an internal Slack bot for ServiceTitan integrations support p
 2. **Research** and the **evaluator** (15 s), as in §5.
 3. **Resolver** (`runResolver`, `CLAUDE_TIMEOUT_MS`, default 90 s, so in practice the 60 s cap): diagnosis, steps, confidence, involvement. Retried once on a transient error (5xx, abort, connection reset, unparseable reply) if the cap has not fired. Retired and non-model fields are stripped.
 4. **Capped follow-up fallback:** on a follow-up, a Resolver answer with no issue title, or with neither steps nor a diagnosis, becomes "Not enough detail to resolve" with one escalate step.
-5. **Grounding** (`applyGrounding`): a diagnosis whose words are not covered by the research, `knowledge.md`, the thread history, or a short built-in list of common terms, or that hedges ("likely", "probably", "may be", "could be"), is replaced by "Root cause unclear — no direct match found." with one handoff step and engineering involvement. Otherwise, steps not covered by that same evidence are dropped.
+5. **Grounding** (`applyGrounding`): a diagnosis whose words are not covered by the research, `knowledge.md`, the thread history, or a short built-in list of common terms, or that hedges ("likely", "probably", "may be", "could be"), is replaced by "Root cause unclear — no direct match found. Escalate for investigation." with one handoff step and engineering involvement. Otherwise, steps not covered by that same evidence are dropped.
 6. **Handoff channel** (`settleInvolvement`, 15 s): only when involvement is needed and the channel list is not empty. One model call reads the issue against the channel list and names one listed channel, or up to 3 suggestions, or nothing. Names not on the list are dropped. A failure leaves both empty and does not fail the run.
 7. **Reply** (`runReply`): only when Intake set `entities.customer_mentioned`. Adds `customer_message`. If Reply fails before the cap, the Resolver answer is returned without it; if the cap has fired, the request fails.
 8. **Finish:** every ref the searches returned is merged onto the answer by URL; each help-center ref is appended to `data/knowledge.md` (§8); Intake's intent is attached as `_intent`.
 
 ### Handoff channel list (`src/slack/handoff-channels.js`)
-- `conversations.list` with `types=public_channel,private_channel`, non-archived, up to 10 pages of 200, with `SLACK_USER_TOKEN` (or the bot token when that is unset). A complete list is cached for 5 minutes.
+- `conversations.list` with `types=public_channel,private_channel`, non-archived, up to 10 pages of 200, with `SLACK_USER_TOKEN`, or the bot token when the user token is unset or still the placeholder `xoxp-replace-me` (handoff-channels.js:115-117). A complete list is cached for 5 minutes.
 - No channel names are stored in the bot.
 - The list includes every private channel the token can see, so the chooser can name one on the card. This is what the code does today; whether it should is an open decision.
 

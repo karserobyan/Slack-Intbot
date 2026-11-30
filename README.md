@@ -14,7 +14,7 @@ One pipeline per question, capped at 60 seconds for the whole run (`src/claude/p
 4. **Handoff channel** — only when another team is needed: picks one channel, or up to three suggestions, from the workspace channel list.
 5. **Reply** — only when the question mentions a customer: adds a paste-ready customer message.
 
-The card layout follows the kind of question: a guide link and up to 5 short steps for how-to and setup questions, a short answer and up to 3 steps for policy and troubleshooting questions, and the full research with every step otherwise. Buttons: 📋 Full steps, 📝 Draft, 🔍 Sources, 👎 Wrong Answer, and 💬 New chat in DMs. The bot never posts into the handoff channel; a person pastes the draft. A message later in the same thread gets a short chat reply, not a new card.
+The card layout follows the kind of question: a guide link and up to 5 short steps for how-to and setup questions, a short answer and up to 3 steps for policy and troubleshooting questions, and the full research with up to 20 steps otherwise. Buttons: 📋 Full steps, 📝 Draft, 🔍 Sources, 👎 Wrong Answer, and 💬 New chat in DMs. The bot never posts into the handoff channel; a person pastes the draft. A message later in the same thread gets a short chat reply, not a new card.
 
 Full behaviour reference (limits, caches, data files, feedback and knowledge flows): [docs/functionality-overview.md](docs/functionality-overview.md).
 
@@ -72,7 +72,7 @@ Create an app at [api.slack.com/apps](https://api.slack.com/apps), set the scope
 | `im:history` | Receive direct messages |
 | `im:write` | Open the DM for the welcome card |
 | `users:read` | Show the reviewer's display name after Approve or Reject (without it the bot falls back to the Slack user name or id) |
-| `channels:read`, `groups:read` | Only when `SLACK_USER_TOKEN` is not set: the handoff channel list then uses the bot token |
+| `channels:read`, `groups:read` | Only when `SLACK_USER_TOKEN` is unset or still the placeholder `xoxp-replace-me`: the handoff channel list then uses the bot token |
 
 **Additional setup for the auto-answer channel watcher:**
 - Bot scopes: `channels:read`, `channels:history`, `chat:write`
@@ -93,7 +93,7 @@ Without a user token the bot still runs, but Slack history search is off. Only m
 ### Events, interactivity, and App Home
 
 - **Event Subscriptions → bot events:** `app_mention`, `message.im`, `app_home_opened` (posts the welcome card the first time someone opens the bot), and `message.channels` only for auto-answer.
-- **Interactivity & Shortcuts:** turn it on. Every button and modal (Wrong Answer, Sources, Full steps, Draft, Approve and Reject, New chat) arrives as an interaction.
+- **Interactivity & Shortcuts:** turn it on. Every button and modal (Wrong Answer, Sources, Full steps, Draft, Approve and Reject, New chat, Ask an integration question) arrives as an interaction.
 - **App Home:** enable the Messages tab and allow users to send messages from it, so people can DM the bot.
 
 ### Socket Mode or HTTP
@@ -116,7 +116,7 @@ Without a user token the bot still runs, but Slack history search is off. Only m
 | `ANTHROPIC_API_KEY` | required | AI Gateway virtual-account token, sent as `x-api-key` |
 | `SLACK_APP_TOKEN` | unset | App-level token (`xapp-...`). Set → Socket Mode; unset → HTTP mode |
 | `PORT` | `3000` | HTTP port in HTTP mode |
-| `SLACK_USER_TOKEN` | unset | User token (`xoxp-...`) for Slack search (`search.messages`) and the handoff channel list. The placeholder `xoxp-replace-me` counts as unset |
+| `SLACK_USER_TOKEN` | unset | User token (`xoxp-...`) for Slack search (`search.messages`) and the handoff channel list. The placeholder `xoxp-replace-me` counts as unset (`.env.example` ships it commented out); the channel list then uses `SLACK_BOT_TOKEN` |
 | `ATLASSIAN_EMAIL` | unset | Atlassian account email paired with the API tokens |
 | `ATLASSIAN_CONFLUENCE_API_TOKEN` | unset | Confluence token. The search needs `search:confluence` (or `read:content-details:confluence` when the picker has no classic scopes). The bot also reads each found page's body (`GET rest/api/content/{id}?expand=body.storage`), so the token must also be allowed to read page content (confirm the scope name in the Atlassian token UI). If that read is refused, the answer silently falls back to the 300-character search excerpt |
 | `ATLASSIAN_JIRA_API_TOKEN` | unset | Jira token. Issue search needs `read:issue-details:jira`, `read:field.default-value:jira`, `read:field.option:jira`, `read:field:jira`, and `read:group:jira`; with classic scopes only, `read:jira-work` |
@@ -182,7 +182,7 @@ Caution: the CLI uses the real `data/` folder.
 
 ## Fixture runners and smoke scripts
 
-All of these make live calls and read `.env`. Run them with `node scripts/<name>.js`.
+All of these except `watch-pipeline.js` make live calls and read `.env`; `watch-pipeline.js` only reads its stdin. Run them with `node scripts/<name>.js`.
 
 | Script | What it does |
 |---|---|

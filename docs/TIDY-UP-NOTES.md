@@ -85,7 +85,7 @@ Test hygiene in the same group (no behaviour change):
 
 ## Group 3: text and config corrections (no behaviour change)
 
-**Source comments, labels and log lines** (`6fe8791`): comments that described removed features or the old "case owner" wording; the `runResolver` doc comment moved to the right function; the Atlassian missing-credentials warning now names the product that is off; the help-center search header says "through the AI Gateway" (not "Anthropic API") and drops the Google Custom Search history; "Team KB" became "Help center" on the progress card; the startup log says "Slack search=" instead of "Slack MCP="; the cache header says FIFO, not LRU; the CLI `/wrong` message now says the correction waits for moderator review.
+**Source comments, labels and log lines** (`6fe8791`): comments that described removed features or the old "case owner" wording; the `runResolver` doc comment moved to the right function; the Atlassian missing-credentials warning was reworded (second pass: it is now product-neutral, "Atlassian credentials missing: ATLASSIAN_EMAIL or the Confluence/Jira API token. The affected search is off.", because it fires once for both products); the help-center search header says "through the AI Gateway" (not "Anthropic API") and drops the Google Custom Search history; "Team KB" became "Help center" on the progress card; the startup log says "Slack search=" instead of "Slack MCP="; the cache header says FIFO, not LRU; the CLI `/wrong` message now says the correction waits for moderator review.
 
 **Scripts and fixtures** (`9e9219d`): `watch-pipeline.js` shows the real stage names (`resolver`, `reply`) and documents `2>&1` and `WATCH_WINDOW`; fixture runners and fixture notes no longer mention the removed `NEW_PIPELINE` flag or raw model names; the smoke scripts print "set (N chars)" instead of parts of tokens and the Atlassian email; the help-center smoke test uses a non-accounting default question.
 
@@ -107,7 +107,7 @@ Rule applied: one home per topic, describing today's code only.
 | README mixed setup, an architecture essay, a stale project tree and a Fly.io block | README is the onboarding and run guide: Quick Start, complete Slack app setup (scopes, events, interactivity, App Home, Socket vs HTTP), the complete environment table, tests, CLI, scripts, hosting, layout |
 | `docs/functionality-overview.md` (last surveyed 2026-05-19, many stale claims) | Rewritten as the single behaviour reference, surveyed 2026-11-30. The environment list moved to the README; "MCP architecture" became "Search backends" |
 | `docs/bot-briefing.md` plus SKILL.md, partly contradicting each other | Folded into `.cursor/skills/integrationsbot/SKILL.md` (the edit contract for AI agents) with one "Decisions / parked" list; `bot-briefing.md` deleted (`git show 68ceadc:docs/bot-briefing.md`) |
-| 51 files in `docs/superpowers/` (26,935 lines): plans, specs and two execution logs | 45 deleted and summarised in [docs/HISTORY.md](HISTORY.md), one paragraph each with its date and file name. 6 kept, 4 of them with a status banner |
+| 51 files in `docs/superpowers/` (26,935 lines): plans, specs and two execution logs | 45 deleted and summarised in [docs/HISTORY.md](HISTORY.md), one paragraph each with its date and file name. 6 kept, 3 of them with a status banner (a 4th got two inline line edits) |
 
 Every removed document can still be read from `main`:
 
@@ -179,7 +179,7 @@ Ordered by importance: security and data first. Each says what it is, the eviden
 
 ### 4. Handoff channel list: private channels, no bound, fetched every time
 - **What:** the list sent to the model includes every private channel the token can see, up to 10 pages of 200 (2,000 channels), and it is fetched before the Resolver on every run, even when no handoff is needed.
-- **Evidence:** handoff-channels.js:132 (`types=public_channel,private_channel`), :130-134 (10×200), pipeline.js:158-164 (fetched before `runResolver`), handoff-chooser.js (whole catalogue in one call).
+- **Evidence:** handoff-channels.js:136 (`types=public_channel,private_channel`), :134-138 (10×200), pipeline.js:158-164 (fetched before `runResolver`), handoff-chooser.js (whole catalogue in one call).
 - **Recommendation:** public channels only; pre-filter (for example `ask-*`); fetch only when `involvement.needed` is true; cap the list.
 - **Cost of doing nothing:** a private channel's name and purpose can show on a card; extra latency and tokens on every handoff.
 
@@ -197,7 +197,7 @@ Ordered by importance: security and data first. Each says what it is, the eviden
 
 ### 7. CLI `/wrong` writes real data
 - **What:** the CLI's `/wrong` saves into the real `data/feedback-pending.json`; the bot then posts it to the real review channel at its next start.
-- **Evidence:** cli.js:209 (`saveFeedback`), feedback.js:20 (cwd-relative `data/`), index.js:255-268 (startup retry posts unposted records).
+- **Evidence:** cli.js:208 (`saveFeedback`), feedback.js:20 (cwd-relative `data/`), index.js:255-268 (startup retry posts unposted records).
 - **Recommendation:** make the CLI use a temporary data directory (or a dry-run flag).
 - **Cost of doing nothing:** test corrections from the terminal show up in front of moderators.
 
@@ -270,7 +270,7 @@ Ordered by importance: security and data first. Each says what it is, the eviden
 - The DM welcome card is posted again after every restart (dm.js:6-13).
 - `help` counts against the rate limit (mention.js:176 runs before :198).
 - Shutdown waits 10 s and exits without `app.stop()` (index.js:278-282).
-- `blocks.js` is 935 lines; audit-C proposed a 5-file split.
+- `blocks.js` is 936 lines; audit-C proposed a 5-file split.
 - Duplicated logic: 4 separate SDK client set-ups (answerer, interpreter, evaluator, handoff-chooser), 3 copies of the `{…}` JSON regex plus `parseClaudeResponse`, the "common integration knowledge" list in both grounding.js:4 and prompts/resolver.js:119, and 4 temp-file-and-rename writers (feedback, nominations, knowledge-writer, shadow-store).
 - **Recommendation:** pick these up when touching the area; none is urgent.
 

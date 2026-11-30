@@ -47,7 +47,7 @@ One `AbortController` covers the whole run with a fixed **60 s cap** (`HARD_CAP_
 | 2 | Research round 1 | `executeSearchPlan` search-executor.js:45 | — (help center uses `chat-model-fast`) | Slack 8 s (search-client.js:2), Confluence 15 s incl. page-body reads (atlassian-search.js:4), Jira 8 s (atlassian-search.js:3), help center 15 s (kb-search.js:41) | A failed source returns nothing; the run continues |
 | 3 | Evaluator | `runEvaluator` evaluator.js:26 | `chat-model-fast` | 15 s (evaluator.js:6) | Treated as "sufficient" |
 | 4 | Research round 2 | `executeSearchPlan` (refined plan) | as round 1 | as round 1 | as round 1 |
-| 5 | Handoff channel list | `listPostableChannels` handoff-channels.js:115 | — | none of its own, only the cap _(read from the code: `fetch` gets only the pipeline signal)_ | Empty list |
+| 5 | Handoff channel list | `listPostableChannels` handoff-channels.js:119 | — | none of its own, only the cap _(read from the code: `fetch` gets only the pipeline signal)_ | Empty list |
 | 6 | Resolver | `runResolver` answerer.js:102 | `INTBOT_MODEL` or `chat-model` | `CLAUDE_TIMEOUT_MS`, default 90 s (answerer.js:8), so in practice the 60 s cap | Retried once on a transient error (pipeline.js:177-184) |
 | 7 | Capped fallback + grounding | `applyCappedFallback`, `applyGrounding` grounding.js:71 | — | — | — |
 | 8 | Handoff choice | `settleInvolvement` → `completeHandoffChoice` handoff-chooser.js:17 | `chat-model-fast` | 15 s (handoff-chooser.js:5) | No channel, no suggestions |
@@ -58,7 +58,7 @@ The channel list (stage 5) is fetched before the Resolver on every run, whether 
 
 ### 2.3 Card, buttons and modals
 
-The card is built by `buildResponseBlocks` (blocks.js:231); its layout comes from Intake's intent (`layoutFor`, answer-layout.js). Buttons are handled in `src/index.js`:
+The card is built by `buildResponseBlocks` (blocks.js:232); its layout comes from Intake's intent (`layoutFor`, answer-layout.js). Buttons are handled in `src/index.js`:
 
 | Button / view | `action_id` / `callback_id` | Handler | Opens / does |
 |---|---|---|---|
@@ -70,7 +70,7 @@ The card is built by `buildResponseBlocks` (blocks.js:231); its layout comes fro
 | Approve / Reject feedback | `approve_feedback`, `reject_feedback` | index.js:129, 149 | `handleFeedbackReviewAction` (moderators only) |
 | Approve / Reject nomination | `approve_nomination`, `reject_nomination` | index.js:169, 189 | `handleNominationReviewAction` (moderators only) |
 | 💬 New chat (DMs) | `new_chat` | dm.js:28 | Posts a fresh session card |
-| Start chat (session card) | `start_chat_thread` | dm.js:43 | Posts the opening prompt in the card's thread |
+| 💬 Ask an integration question (session card) | `start_chat_thread` | dm.js:43 | Posts the opening prompt in the card's thread |
 
 Card layouts, button rules and value caps: overview §7.
 
@@ -82,25 +82,25 @@ Tests are named by their `🔹` heading in `test.js` (with the heading's line).
 
 | # | Feature | What it does | Code | Env vars | Data files | Tests |
 |---|---|---|---|---|---|---|
-| 3.1 | Answer card layouts | Guide (how-to, setup), Answer (policy, troubleshooting), full layout (unclear / no intent); header, steps, channel line, `Sources:` fallback line | blocks.js:231-386, answer-layout.js | — | — | Legacy answer card (:462), Intent-driven card (:872), Answer layout helpers (:5644), Block Kit clamping (:2779), Edge Cases (:1136) |
-| 3.2 | Sources button and modal | Refs packed into the button value (< 2,000 chars), modal lists Root Cause and refs | blocks.js:164-183, 428-441, 696-762; index.js:82 | — | — | Sources Modal (:1463), Sources Button (:1526) |
-| 3.3 | Full steps and Draft | Modals rebuilt from the in-memory card store; "Answer expired" after `CARD_TTL_MS` or a restart | card-store.js, card-modals.js, blocks.js:764-809; index.js:97, 110 | `CARD_TTL_MS` | — | Card modals (:5781), Card store (:5914), Step number escaping (:5982), Card buttons after a fast answer (:5415) |
-| 3.4 | Wrong Answer feedback | Modal → pending record → review card → Approve moves it into the corrections pool the Resolver reads | blocks.js:573-629, feedback-submission.js, feedback.js, review-actions.js:22 | `FEEDBACK_REVIEW_CHANNEL_ID` (+ 2 legacy aliases), `MODERATOR_USER_IDS` | `feedback-pending.json`, `feedback.json` | Feedback Module (:1183), Feedback Moderation (:1239), Moderation authorization (:1777) |
-| 3.5 | Moderation | Only listed Slack users may Approve/Reject; unset list refuses everyone | moderation.js, review-actions.js | `MODERATOR_USER_IDS` | — | Moderation authorization (:1777) |
-| 3.6 | Knowledge nominations | Slow, well-sourced, no-handoff first answers are proposed to the review channel; Approve writes an `[auto]` entry | mention.js:108-131, nominations.js, knowledge-writer.js:188 | `KNOWLEDGE_MIN_MS`, `FEEDBACK_REVIEW_CHANNEL_ID`, `MODERATOR_USER_IDS` | `nominations-pending.json`, `knowledge.md` | Nominations (:1657), Moderation authorization (:1777) |
-| 3.7 | Knowledge base file | `knowledge.md` read whole into every Resolver prompt and the grounding word set; help-center hits auto-appended as `[kb]` (unreviewed) | knowledge.js, knowledge-writer.js, pipeline.js:155, 226-233, answerer.js:25, grounding.js:51 | — | `knowledge.md` | Knowledge Writer (:1593), pipeline (:2940) |
-| 3.8 | Grounding check | Replaces an unsupported or hedging diagnosis with "Root cause unclear"; drops unsupported steps | grounding.js | — | reads `knowledge.md` (through the pipeline) | pipeline (:2940) |
-| 3.9 | Handoff channel suggestion | When another team is needed, one fast-model call picks a channel or up to 3 suggestions from `conversations.list` | handoff-channels.js, handoff-chooser.js, blocks.js:208-229 | `SLACK_USER_TOKEN` (or `SLACK_BOT_TOKEN`) | — | handoff channels (:2831) |
-| 3.10 | Thread follow-ups | Later messages in a thread with history get a short chat reply (`buildThreadReplyBlocks`), never a clarifying question | mention.js:209-260, conversation.js, blocks.js:185 | `CONVERSATION_TTL_MS` | — | Conversation History (:1189), quality shadow recorder (:4945, thread follow-up case) |
-| 3.11 | Clarifying question | Low-confidence first message gets one question (generic one if Intake gave none) | pipeline.js:106-112, blocks.js:631 (`buildFollowUpBlocks`) | — | — | pipeline (:2940), buildFollowUpBlocks — label param (:2016), Slack mrkdwn safety (:433) |
-| 3.12 | DM welcome, session card, New chat | Welcome card on `app_home_opened` (once per user per process), session card on New chat, prompt in the card thread | dm.js, blocks.js:452-495 | — | — | Welcome Card & Session Card (:1084) (builders only; no handler test) |
-| 3.13 | Auto-answer watcher (owner's personal feature) | Reads top-level posts in a source channel, posts a compact draft into a target channel | auto-answer.js, blocks.js:811 | `AUTO_ANSWER_ENABLED`, `AUTO_ANSWER_SOURCE_CHANNEL`, `AUTO_ANSWER_TARGET_CHANNEL` | writes `knowledge.md` through the pipeline | auto-answer (:3220) |
-| 3.14 | Help card | `@bot help` posts one help card | mention.js:198, blocks.js:648 | — | — | Help Blocks (:1451) |
-| 3.15 | Accounting redirect | Keyword match posts a redirect to `#ask-partner-enabled-accounting-integrations` | accounting-filter.js, mention.js:187, blocks.js:497 | — | — | Accounting Filter (:191), Legacy answer card (:462) |
-| 3.16 | Answer cache | 50 entries, FIFO, 1 h TTL, only answers that took ≥ 30 s; two keys (raw and cleaned question) | cache.js, mention.js:263, 337-340 | `CACHE_TTL_MS`, `CACHE_MIN_MS` | — | Cache (:1103), cache two-key (:2735), transient cache fields (:2752) |
-| 3.17 | Search progress placeholder | Rows for help center, Confluence, Jira and a status line, edited in place | blocks.js:521-546, 871-935, mention.js:133-158 | — | — | buildProgressBlocks (:2080) |
-| 3.18 | Slack mrkdwn safety | Model text escaped; links only to allow-listed `https` hosts | mrkdwn.js | — | — | Slack mrkdwn safety (:433) |
-| 3.19 | Quality shadow layer | Off by default. When on, writes a metadata-only evidence record per first answer; nothing reads it | quality/*, mention.js:346 | the six `QUALITY_*` | `quality-shadow.jsonl`, `quality-audit.jsonl` | quality config/privacy (:3462) through quality shadow recorder (:4945), Source sensitivity policy (:446) |
+| 3.1 | Answer card layouts | Guide (how-to, setup), Answer (policy, troubleshooting), full layout (unclear / no intent); header, steps, channel line, `Sources:` fallback line | blocks.js:232-387, answer-layout.js | — | — | Legacy answer card (:463), Intent-driven card (:873), Answer layout helpers (:5765), Block Kit clamping (:2802), Edge Cases (:1137) |
+| 3.2 | Sources button and modal | Refs packed into the button value (< 2,000 chars), modal lists Root Cause and refs | blocks.js:165-184, 429-442, 697-763; index.js:82 | — | — | Sources Modal (:1477), Sources Button (:1540) |
+| 3.3 | Full steps and Draft | Modals rebuilt from the in-memory card store; "Answer expired" after `CARD_TTL_MS` or a restart | card-store.js, card-modals.js, blocks.js:765-810; index.js:97, 110 | `CARD_TTL_MS` | — | Card modals (:5902), Card store (:6035), Step number escaping (:6103), Card buttons after a fast answer (:5536) |
+| 3.4 | Wrong Answer feedback | Modal → pending record → review card → Approve moves it into the corrections pool the Resolver reads | blocks.js:574-630, feedback-submission.js, feedback.js, review-actions.js:22 | `FEEDBACK_REVIEW_CHANNEL_ID` (+ 2 legacy aliases), `MODERATOR_USER_IDS` | `feedback-pending.json`, `feedback.json` | Feedback Module (:1197), Feedback Moderation (:1253), Moderation authorization (:1791) |
+| 3.5 | Moderation | Only listed Slack users may Approve/Reject; unset list refuses everyone | moderation.js, review-actions.js | `MODERATOR_USER_IDS` | — | Moderation authorization (:1791) |
+| 3.6 | Knowledge nominations | Slow, well-sourced, no-handoff first answers are proposed to the review channel; Approve writes an `[auto]` entry | mention.js:108-131, nominations.js, knowledge-writer.js:188 | `KNOWLEDGE_MIN_MS`, `FEEDBACK_REVIEW_CHANNEL_ID`, `MODERATOR_USER_IDS` | `nominations-pending.json`, `knowledge.md` | Nominations (:1671), Moderation authorization (:1791) |
+| 3.7 | Knowledge base file | `knowledge.md` read whole into every Resolver prompt and the grounding word set; help-center hits auto-appended as `[kb]` (unreviewed) | knowledge.js, knowledge-writer.js, pipeline.js:155, 226-233, answerer.js:25, grounding.js:51 | — | `knowledge.md` | Knowledge Writer (:1607), pipeline (:2986) |
+| 3.8 | Grounding check | Replaces an unsupported or hedging diagnosis with "Root cause unclear"; drops unsupported steps | grounding.js | — | reads `knowledge.md` (through the pipeline) | pipeline (:2986) |
+| 3.9 | Handoff channel suggestion | When another team is needed, one fast-model call picks a channel or up to 3 suggestions from `conversations.list` | handoff-channels.js, handoff-chooser.js, blocks.js:209-230 | `SLACK_USER_TOKEN` (or `SLACK_BOT_TOKEN`) | — | handoff channels (:2854) |
+| 3.10 | Thread follow-ups | Later messages in a thread with history get a short chat reply (`buildThreadReplyBlocks`), never a clarifying question | mention.js:209-260, conversation.js, blocks.js:186 | `CONVERSATION_TTL_MS` | — | Conversation History (:1203), quality shadow recorder (:4991, thread follow-up case) |
+| 3.11 | Clarifying question | Low-confidence first message gets one question (generic one if Intake gave none) | pipeline.js:106-112, blocks.js:632 (`buildFollowUpBlocks`) | — | — | pipeline (:2986), buildFollowUpBlocks — label param (:2030), Slack mrkdwn safety (:434) |
+| 3.12 | DM welcome, session card, New chat | Welcome card on `app_home_opened` (once per user per process), session card on New chat, prompt in the card thread | dm.js, blocks.js:453-496 | — | — | Welcome Card & Session Card (:1085) (builders only; no handler test) |
+| 3.13 | Auto-answer watcher (owner's personal feature) | Reads top-level posts in a source channel, posts a compact draft into a target channel | auto-answer.js, blocks.js:812 | `AUTO_ANSWER_ENABLED`, `AUTO_ANSWER_SOURCE_CHANNEL`, `AUTO_ANSWER_TARGET_CHANNEL` | writes `knowledge.md` through the pipeline | auto-answer (:3266) |
+| 3.14 | Help card | `@bot help` posts one help card | mention.js:198, blocks.js:649 | — | — | Help Blocks (:1465) |
+| 3.15 | Accounting redirect | Keyword match posts a redirect to `#ask-partner-enabled-accounting-integrations` | accounting-filter.js, mention.js:187, blocks.js:498 | — | — | Accounting Filter (:192), Legacy answer card (:463) |
+| 3.16 | Answer cache | 50 entries, FIFO, 1 h TTL, only answers that took ≥ 30 s; two keys (raw and cleaned question) | cache.js, mention.js:263, 337-340 | `CACHE_TTL_MS`, `CACHE_MIN_MS` | — | Cache (:1104), cache two-key (:2758), transient cache fields (:2775) |
+| 3.17 | Search progress placeholder | Rows for help center, Confluence, Jira and a status line, edited in place | blocks.js:522-547, 872-936, mention.js:133-158 | — | — | buildProgressBlocks (:2094) |
+| 3.18 | Slack mrkdwn safety | Model text escaped; links only to allow-listed `https` hosts | mrkdwn.js | — | — | Slack mrkdwn safety (:434) |
+| 3.19 | Quality shadow layer | Off by default. When on, writes a metadata-only evidence record per first answer; nothing reads it | quality/*, mention.js:346 | the six `QUALITY_*` | `quality-shadow.jsonl`, `quality-audit.jsonl` | quality config/privacy (:3508) through quality shadow recorder (:4991), Source sensitivity policy (:447) |
 | 3.20 | CLI simulator | Real pipeline in a terminal, `/wrong`, `/feedback`; uses the real `data/` | cli.js | `ANTHROPIC_API_KEY` and everything the pipeline reads | writes `feedback-pending.json`, `knowledge.md`; reads `feedback.json` | none |
 | 3.21 | Fixture runners | Live prompt checks: 13 Intake, 3 evaluator, 3 Resolver fixtures | scripts/run-*-fixtures.js, test/fixtures/*.json | `ANTHROPIC_API_KEY`, `INTBOT_*` | — | none (they are the check) |
 | 3.22 | Smoke scripts and log watcher | One live help-center search; Atlassian token check; live `[pipeline]` summary | scripts/smoke-*.js, scripts/watch-pipeline.js | `ANTHROPIC_API_KEY`, `ATLASSIAN_*`, `WATCH_WINDOW` | — | none |
@@ -158,7 +158,7 @@ Every tracked file (`git ls-files`). "Exports" lists the exported names; names m
 
 | File | Purpose | Exports |
 |---|---|---|
-| `src/slack/blocks.js` | Every Block Kit builder (935 lines): answer card and layouts, follow-up reply, welcome/session cards, accounting redirect, placeholder and progress, error card, feedback modal, clarifying-question card, help card, Sources modal, Full steps/Draft/expired modals, auto-answer draft; button values with size caps | `buildThreadReplyBlocks`, `buildResponseBlocks`, `buildWelcomeCard`, `buildSessionCard`, `buildAccountingRedirectBlocks`, `buildThinkingBlocks`, `buildErrorBlocks`, `buildFeedbackModal`, `buildFollowUpBlocks`, `buildHelpBlocks`, `buildSourcesModal`, `buildFullStepsModal`, `buildDraftModal`, `buildExpiredModal`, `buildAutoAnswerBlocks`, `buildProgressBlocks` |
+| `src/slack/blocks.js` | Every Block Kit builder (936 lines): answer card and layouts, follow-up reply, welcome/session cards, accounting redirect, placeholder and progress, error card, feedback modal, clarifying-question card, help card, Sources modal, Full steps/Draft/expired modals, auto-answer draft; button values with size caps | `buildThreadReplyBlocks`, `buildResponseBlocks`, `buildWelcomeCard`, `buildSessionCard`, `buildAccountingRedirectBlocks`, `buildThinkingBlocks`, `buildErrorBlocks`, `buildFeedbackModal`, `buildFollowUpBlocks`, `buildHelpBlocks`, `buildSourcesModal`, `buildFullStepsModal`, `buildDraftModal`, `buildExpiredModal`, `buildAutoAnswerBlocks`, `buildProgressBlocks` |
 | `src/slack/answer-layout.js` | Pure helpers for the intent-driven card: layout choice, guide link, sentence trimming, one-line steps | `layoutFor`, `pickGuide`, `trimToSentences`, `oneLineStep` |
 | `src/slack/card-store.js` | In-memory store of rendered cards (12-hex id, `CARD_TTL_MS`, max 300) | `rememberCard`, `getCardById`, `cardStoreSize` _(test)_, `forgetCard` _(test)_ |
 | `src/slack/card-modals.js` | Resolves a Full steps / Draft click to its modal, or "Answer expired" | `cardModalView` |
@@ -246,9 +246,9 @@ Every variable the code reads (grep of `process.env` / `env.` in `src`, `cli.js`
 
 | Name | Default | Read in | Effect |
 |---|---|---|---|
-| `SLACK_BOT_TOKEN` | required | index.js:24, 36; handoff-channels.js:116 | Bot token; also the channel-list fallback when there is no user token |
+| `SLACK_BOT_TOKEN` | required | index.js:24, 36; handoff-channels.js:116 | Bot token; also the channel-list token when `SLACK_USER_TOKEN` is unset or the placeholder |
 | `SLACK_SIGNING_SECRET` | required | index.js:24, 37 | Request signing; required in both modes |
-| `ANTHROPIC_API_KEY` | required | index.js:24; anthropic-config.js:22; kb-search.js:18; cli.js:141; all four model scripts | Gateway token (`x-api-key`) |
+| `ANTHROPIC_API_KEY` | required | index.js:24; anthropic-config.js:22; kb-search.js:18; cli.js:140; all four model scripts | Gateway token (`x-api-key`) |
 | `SLACK_APP_TOKEN` | unset | index.js:33, 41 | Set → Socket Mode; unset → HTTP mode |
 | `PORT` | `3000` | index.js:235 | HTTP mode port |
 | `LOG_LEVEL` | `info` | index.js:47; prompts.js:15 | `debug` → Bolt debug logs and raw model reply logging |
@@ -350,8 +350,8 @@ The full list, with evidence, a recommendation and the cost of leaving each alon
 | Nobody can Approve/Reject while `MODERATOR_USER_IDS` is unset | moderation.js:1-13 |
 | `knowledge.md` grows without limit from unreviewed `[kb]` lines and is sent whole to every Resolver call | pipeline.js:226-233, answerer.js:25, knowledge.js:16 |
 | Quality layer is dormant and write-only | quality/*, mention.js:346 |
-| Handoff list includes private channels, up to 2,000 channels, fetched on every run | handoff-channels.js:115-174, pipeline.js:158-164 |
-| CLI `/wrong` writes the real pending-feedback file | cli.js:209 |
+| Handoff list includes private channels, up to 2,000 channels, fetched on every run | handoff-channels.js:119-178, pipeline.js:158-164 |
+| CLI `/wrong` writes the real pending-feedback file | cli.js:208 |
 | `GET /health` never registers | index.js:219-231 |
 | `CLAUDE_TIMEOUT_MS` above 60 s does nothing | answerer.js:8, pipeline.js:12 |
 | Feedback, nominations and knowledge store raw text unscrubbed; DM answers can be nominated | feedback.js:106, nominations.js:129, mention.js:354 |
