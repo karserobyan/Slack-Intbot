@@ -28,8 +28,9 @@ function clamp(str, max = SECTION_MAX) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
+// toWellFormed: encodeURIComponent throws on a lone surrogate.
 function encodeActionText(value) {
-  return encodeURIComponent(String(value ?? ''));
+  return encodeURIComponent(String(value ?? '').toWellFormed());
 }
 
 function isLockedSlackRef(ref) {
@@ -387,7 +388,7 @@ function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm
 // non-ASCII character to 9-12 chars, so trim the fields until the value fits.
 const WRONG_ANSWER_VALUE_MAX = 1990;
 
-// Drops a trailing lone high surrogate: encodeURIComponent throws on one.
+// Drops a trailing high surrogate left by the cut, so it is not encoded as U+FFFD.
 function sliceText(value, end) {
   const s = String(value ?? '').slice(0, end);
   return /[\uD800-\uDBFF]$/.test(s) ? s.slice(0, -1) : s;

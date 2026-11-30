@@ -1179,6 +1179,19 @@ assert(wrongAnswerValueFor(shortWrongQuery) === JSON.stringify({
   issueTitle: encodeURIComponent(sampleJson.issue_title.slice(0, 100)),
   integrationType: encodeURIComponent(sampleJson.integration_type.slice(0, 50)),
 }), 'wrong_answer_modal value for a short ASCII query is unchanged');
+const wellFormedWrongQuery = 'Zapier 🔥 ошибка 漢字';
+assert(wrongAnswerValueFor(wellFormedWrongQuery) === JSON.stringify({
+  query: encodeURIComponent(wellFormedWrongQuery),
+  issueTitle: encodeURIComponent(sampleJson.issue_title.slice(0, 100)),
+  integrationType: encodeURIComponent(sampleJson.integration_type.slice(0, 50)),
+}), 'wrong_answer_modal value for a well-formed non-ASCII query is unchanged');
+const loneSurrogateQuery = 'Zapier \uD83D sync \uDE00 failed';
+let loneSurrogateValue = null;
+try { loneSurrogateValue = wrongAnswerValueFor(loneSurrogateQuery, { issue_title: 'Bad \uD800 title', integration_type: 'Z\uDC00' }); } catch {}
+let loneSurrogateParsed = null;
+try { loneSurrogateParsed = JSON.parse(loneSurrogateValue); } catch {}
+assert(loneSurrogateParsed !== null && loneSurrogateValue.length < 2000, 'a lone high and low surrogate in the middle of the query still builds the card with a valid Wrong Answer value');
+assert(loneSurrogateParsed !== null && decodeURIComponent(loneSurrogateParsed.query) === 'Zapier � sync � failed', 'lone surrogates in the Wrong Answer value become the replacement character');
 
 console.log('\n🔹 Feedback Module');
 
