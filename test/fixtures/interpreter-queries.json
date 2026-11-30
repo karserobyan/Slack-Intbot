@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Manual prompt-quality gate. Run the Interpreter against real Anthropic with each `input` and verify the actual output matches `expected`. Not executed in CI.",
+  "note": "Manual prompt-quality gate. Run the Interpreter through the AI Gateway with each `input` and verify the actual output matches `expected`. Not executed in CI.",
   "fixtures": [
     {
       "id": "clear-troubleshoot-1",

@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { searchKnowledgeBase } from '../src/claude/kb-search.js';
 import { messagesUrl, HAIKU_MODEL } from '../src/claude/anthropic-config.js';
 
-const query = process.argv[2] ?? 'ServiceTitan QuickBooks integration setup';
+const query = process.argv[2] ?? 'ServiceTitan Zapier integration setup';
 const apiKey = process.env.ANTHROPIC_API_KEY;
 const KB_DOMAIN = 'help.servicetitan.com';
 
@@ -19,7 +19,7 @@ function pass(msg) {
 
 console.log(`Query:             ${query}`);
 console.log(`Backend:           Anthropic web_search (scoped to ${KB_DOMAIN})`);
-console.log(`ANTHROPIC_API_KEY: ${apiKey ? apiKey.slice(0, 10) + '…' + apiKey.slice(-4) : '(missing)'}`);
+console.log(`ANTHROPIC_API_KEY: ${apiKey ? `set (${apiKey.length} chars)` : '(missing)'}`);
 
 if (!apiKey) {
   fail(
@@ -75,7 +75,7 @@ if (res.status === 401) {
 if (res.status === 403 && /web_search|tool.*not.*enabled|not.*available/i.test(errMsg)) {
   fail(
     'web_search is not enabled for this gateway model',
-    'Ask the gateway owners to enable web_search on integrationsbot-internal/chat-model-fast (haiku-5-5)'
+    'Ask the gateway owners to enable web_search on the gateway alias integrationsbot-internal/chat-model-fast'
   );
 }
 
