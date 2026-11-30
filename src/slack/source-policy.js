@@ -1,14 +1,5 @@
 const SENSITIVE_CHANNEL_RE = /^#?(backend|eng|engineering|incident|private|security|sec|ops|pricing|contract|legal)(-|_|$)/i;
 const SENSITIVE_TEXT_RE = /\b(incident|outage|pii|ssn|contract|pricing|secret|token|backend-only|internal escalation)\b/i;
-const KB_HOSTNAME = 'help.servicetitan.com';
-
-function hasKbHostname(url) {
-  try {
-    return new URL(String(url ?? '')).hostname === KB_HOSTNAME;
-  } catch {
-    return false;
-  }
-}
 
 export function classifySourceRef(ref) {
   const next = { ...ref };
@@ -22,8 +13,6 @@ export function classifySourceRef(ref) {
     next.sensitive = true;
     return next;
   }
-
-  if (hasKbHostname(next.url)) return next;
 
   return next;
 }
