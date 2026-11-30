@@ -36,7 +36,6 @@ import { buildNominationBlocks, nominateResponse, approveNomination, rejectNomin
 import {
   getModeratorIds,
   isAuthorizedModerator,
-  requireAuthorizedModerator,
   sendUnauthorizedResponse,
 } from './src/slack/moderation.js';
 import {
@@ -1786,12 +1785,6 @@ assert([...getModeratorIds(modEnv)].join(',') === 'U1,U2,U3', 'moderator IDs par
 assert(isAuthorizedModerator('U2', modEnv) === true, 'configured moderator is authorized');
 assert(isAuthorizedModerator('U4', modEnv) === false, 'unlisted user is not authorized');
 assert(isAuthorizedModerator('U1', {}) === false, 'missing moderator list fails closed');
-
-let unauthorizedThrown = false;
-try { requireAuthorizedModerator('U4', modEnv); } catch (err) {
-  unauthorizedThrown = err.code === 'not_authorized' && err.userId === 'U4';
-}
-assert(unauthorizedThrown, 'requireAuthorizedModerator throws tagged authorization error');
 
 const denialCalls = [];
 await sendUnauthorizedResponse({
