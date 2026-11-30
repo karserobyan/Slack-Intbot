@@ -1,6 +1,7 @@
 {
   "name": "servicetitan-integrations-bot",
   "version": "1.0.0",
+  "private": true,
   "description": "Slack bot for ServiceTitan integrations support agents",
   "main": "src/index.js",
   "type": "module",
@@ -16,6 +17,6 @@
     "dotenv": "^16.4.5"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.3.0"
   }
 }

@@ -24,7 +24,6 @@ const YELLOW = '\x1b[33m';
 const GREEN = '\x1b[32m';
 const RED = '\x1b[31m';
 const MAGENTA = '\x1b[35m';
-const BLUE = '\x1b[34m';
 const WHITE = '\x1b[37m';
 const BG_RED = '\x1b[41m';
 const BG_GREEN = '\x1b[42m';
@@ -82,7 +81,7 @@ function formatResponse(data) {
       if (involvement.channel) console.log(`  ${BOLD}Channel:${RESET} ${involvement.channel}`);
       if (involvement.reason) console.log(`  ${BOLD}Reason:${RESET} ${involvement.reason}`);
     } else {
-      console.log(`\n  ${DIM}No external involvement needed — case owner can finish.${RESET}`);
+      console.log(`\n  ${DIM}No external involvement needed — the person asking can finish.${RESET}`);
       if (involvement.reason) console.log(`  ${DIM}${involvement.reason}${RESET}`);
     }
   }
@@ -217,7 +216,7 @@ rl.on('line', async (input) => {
         });
 
         console.log(`\n${GREEN}✅ Feedback saved!${RESET} (${record.id})`);
-        console.log(`${DIM}The bot will use this correction for future similar queries.${RESET}\n`);
+        console.log(`${DIM}Saved for moderator review. It only affects answers after a moderator approves it in Slack.${RESET}\n`);
         rl.prompt();
       });
     });

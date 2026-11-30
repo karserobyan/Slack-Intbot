@@ -9,11 +9,11 @@ const base = process.env.ATLASSIAN_BASE_URL ?? 'https://servicetitan.atlassian.n
 function describe(token) {
   if (!token) return '(missing)';
   const kind = isScopedAtlassianToken(token) ? 'scoped' : 'classic';
-  return `${token.slice(0, 6)}…${token.slice(-4)} (${kind})`;
+  return `set (${token.length} chars, ${kind})`;
 }
 
 console.log(`Site: ${base}`);
-console.log(`ATLASSIAN_EMAIL: ${email ?? '(missing)'}`);
+console.log(`ATLASSIAN_EMAIL: ${email ? `set (${email.length} chars)` : '(missing)'}`);
 console.log(`Confluence token: ${describe(confluenceToken)}`);
 console.log(`Jira token: ${describe(jiraToken)}\n`);
 

@@ -37,6 +37,7 @@ function verifyFixture(actual, expected) {
     }
   }
 
+  // runResolver strips these fields before returning, so this check is documentation-only.
   if (Array.isArray(expected.forbidden_fields)) {
     for (const field of expected.forbidden_fields) {
       results.push(check(
@@ -111,8 +112,8 @@ async function main() {
   const raw = await readFile(FIXTURES_PATH, 'utf-8');
   const { fixtures } = JSON.parse(raw);
 
-  console.log(`${C.bold}Resolver golden-fixture run${C.reset}  ${C.dim}(${fixtures.length} scenarios against real Sonnet 4.6)${C.reset}\n`);
-  console.log(`${C.dim}Note: Sonnet costs more than Haiku — this run is ~$0.05–0.20 in API credits.${C.reset}\n`);
+  console.log(`${C.bold}Resolver golden-fixture run${C.reset}  ${C.dim}(${fixtures.length} scenarios against the gateway alias INTBOT_MODEL or integrationsbot-internal/chat-model)${C.reset}\n`);
+  console.log(`${C.dim}Note: the Resolver uses the larger model, so this run costs more than the Interpreter and Evaluator runs.${C.reset}\n`);
 
   let totalPass = 0;
   let totalFail = 0;

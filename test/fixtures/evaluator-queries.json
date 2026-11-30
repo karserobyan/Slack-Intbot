@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Manual prompt-quality gate for the Evaluator stage. Each fixture supplies a cleaned question + an original search plan + simulated round-1 search results, and asserts what the Evaluator should decide (sufficient vs. refined_plan). Not executed in CI — run manually before any NEW_PIPELINE flag change.",
+  "note": "Manual prompt-quality gate for the Evaluator stage. Each fixture supplies a cleaned question + an original search plan + simulated round-1 search results, and asserts what the Evaluator should decide (sufficient vs. refined_plan). Not executed in CI — run manually after changing the Evaluator prompt.",
   "fixtures": [
     {
       "id": "passable-results",

@@ -26,7 +26,7 @@ export function _setKnowledgeFileForTest(path) {
 
 /**
  * Returns the contents of the team knowledge file, or null if not found.
- * Caches for 5 minutes. Logs a warning if file exceeds 20KB.
+ * Caches for 5 minutes. Logs a warning on each cache refresh while the file exceeds 20KB.
  *
  * @returns {Promise<string|null>}
  */
@@ -37,7 +37,7 @@ export async function getKnowledge() {
   try {
     const content = await readFile(_knowledgeFile, 'utf-8');
     if (Buffer.byteLength(content, 'utf-8') > MAX_SIZE_BYTES) {
-      console.warn('[knowledge] data/knowledge.md exceeds 20KB — consider splitting or trimming to keep token costs low.');
+      console.warn(`[knowledge] ${_knowledgeFile} exceeds 20KB — consider splitting or trimming to keep token costs low.`);
     }
     _cache = content.trim() || null;
     _cacheTime = now;

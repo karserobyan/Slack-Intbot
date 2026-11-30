@@ -1,6 +1,6 @@
 /**
  * Shared answer contract for Resolver and Reply.
- * Prompts, the pipeline, Slack, and tests import these names.
+ * The pipeline, answerer, prompts, quality layer, and tests import these names.
  * Do not add a field here without updating every consumer.
  */
 
@@ -8,7 +8,7 @@ export const CONFIDENCE_VALUES = Object.freeze(['high', 'medium', 'low']);
 
 export const STEP_TAGS = Object.freeze(['action', 'backend', 'verify', 'escalate']);
 
-/** Another team. Absent who means the case owner finishes the case. */
+/** Another team. Absent who means the person asking can finish the case. */
 export const INVOLVEMENT_WHO = Object.freeze([
   'engineering',
   'partner',
@@ -18,11 +18,12 @@ export const INVOLVEMENT_WHO = Object.freeze([
 /**
  * Resolver JSON keys, in card order. customer_message is not one of them.
  * steps: [{ num, title, detail, tag }]
- * involvement: { needed, who, reason, channel, suggestions }
- *   needed false → who null, channel null, suggestions []
+ * involvement: { needed, who, reason, channel }
+ *   needed false → who null, channel null
  *   needed true  → who is engineering | partner | leads
  *   channel is the one listed workspace channel for this issue, or null
- *   suggestions lists up to 3 listed channels when no single channel owns it
+ * settleInvolvement (handoff-channels.js) later adds suggestions: up to 3 listed
+ * channels when no single channel owns it ([] when needed is false).
  */
 export const RESOLVER_FIELDS = Object.freeze([
   'issue_title',
@@ -39,10 +40,6 @@ export const RESOLVER_FIELDS = Object.freeze([
 
 /** Reply JSON. The only key Reply may emit. */
 export const REPLY_FIELDS = Object.freeze(['customer_message']);
-
-export const STEP_FIELDS = Object.freeze(['num', 'title', 'detail', 'tag']);
-
-export const INVOLVEMENT_FIELDS = Object.freeze(['needed', 'who', 'reason', 'channel']);
 
 /**
  * Role-mode keys. A resolver result, a reply result, and the merged

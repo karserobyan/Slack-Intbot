@@ -1,5 +1,7 @@
 # Answer Evidence And Knowledge Quality Design
 
+> **Status: PR 1, PR 1.1, and PR 2 are implemented (`src/quality/*`, off unless `QUALITY_LAYER_ENABLED=true`); PR 3 to 6 were never started** (there is no `src/quality/knowledge-review.js` and no `data/quality-candidates.json`). Historical, not current: the CSA/Specialist wording (one audience now; the `specialist_only` sensitivity is called `internal`, and old rows are read as `internal`), and the `data/quality-*.json` names (the files are `data/quality-shadow.jsonl` and `data/quality-audit.jsonl`). The execution log named below was removed on 2026-11-30; its summary is in `docs/HISTORY.md`. Current behaviour: `docs/functionality-overview.md` §9.
+
 ## Purpose
 
 This design makes IntegrationsBot better at understanding why an answer is trustworthy before changing how the answer looks to users. The app already answers Slack mentions and DMs successfully. The next product direction is to add an Answer Evidence + Knowledge Quality layer behind the existing bot so search evidence, answer structure, source trust, reviewer feedback, nominations, and approved knowledge updates become one lifecycle.
@@ -25,9 +27,9 @@ The weak approach is to save whole answers as knowledge. A good answer may conta
 
 ## Traceability Requirement
 
-All implementation work that follows this spec should be tracked in a separate execution log:
+All implementation work that follows this spec should be tracked in a separate execution log. The log for PR 1 to PR 2 was removed on 2026-11-30; read it with:
 
-`docs/superpowers/execution-log/2026-07-09-answer-evidence-knowledge-quality.md`
+`git show 68ceadc:docs/superpowers/execution-log/2026-07-09-answer-evidence-knowledge-quality.md`
 
 Each entry should include:
 

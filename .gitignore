@@ -1,5 +1,7 @@
 node_modules/
 .env
+.env.*
+!.env.example
 data/
 .worktrees/
 .superpowers/
@@ -8,3 +10,4 @@ npm-debug.log*
 .DS_Store
 *.local
 .claude/
+.remember/

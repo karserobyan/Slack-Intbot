@@ -28,8 +28,8 @@ const REASON_CODES = new Set([
 ]);
 const STEP_TAGS = new Set(['action', 'backend', 'verify', 'step', 'escalate']);
 
-export const MAX_PERSISTED_EVIDENCE_RECORDS = 10;
-export const MAX_STEP_COVERAGE_COUNT = 1000;
+const MAX_PERSISTED_EVIDENCE_RECORDS = 10;
+const MAX_STEP_COVERAGE_COUNT = 1000;
 
 export function isSafeNonNegativeInt(value) {
   return Number.isInteger(value) && value >= 0;

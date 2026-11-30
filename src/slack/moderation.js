@@ -12,14 +12,6 @@ export function isAuthorizedModerator(userId, env = process.env) {
   return getModeratorIds(env).has(userId);
 }
 
-export function requireAuthorizedModerator(userId, env = process.env) {
-  if (isAuthorizedModerator(userId, env)) return true;
-  const err = new Error(`User ${userId ?? '(missing)'} is not authorized to review IntegrationsBot feedback.`);
-  err.code = 'not_authorized';
-  err.userId = userId ?? null;
-  throw err;
-}
-
 export async function sendUnauthorizedResponse({ body, client, respond, logger, actionName }) {
   const userId = body?.user?.id;
   logger?.warn?.(`[moderation] unauthorized ${actionName} by ${userId ?? '(missing user)'}`);

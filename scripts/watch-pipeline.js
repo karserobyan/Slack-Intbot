@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+// Live summary of the bot's [pipeline] log lines.
+// Usage: npm start 2>&1 | node scripts/watch-pipeline.js
+// The abort line goes to stderr, so without 2>&1 aborts are never counted.
+// WATCH_WINDOW (default 50) sets how many recent pipeline runs are summarised.
+
 import { createInterface } from 'node:readline';
 
 const WINDOW = parseInt(process.env.WATCH_WINDOW ?? '50', 10);
@@ -57,7 +62,7 @@ function fmt(ms) {
 function summary() {
   const n = recent.length;
   if (n === 0) {
-    return `${C.dim}(no pipeline events yet — pipe the bot's stdout into this script)${C.reset}`;
+    return `${C.dim}(no pipeline events yet — pipe the bot's stdout and stderr (2>&1) into this script)${C.reset}`;
   }
 
   const ok = recent.filter(e => e.kind === 'ok');
@@ -84,7 +89,8 @@ function summary() {
   const search1Avg = stageAvg('search1');
   const evalAvg = stageAvg('evaluator');
   const search2Avg = stageAvg('search2');
-  const answerAvg = stageAvg('answerer');
+  const resolverAvg = stageAvg('resolver');
+  const replyAvg = stageAvg('reply');
 
   const abortStyle = aborts.length > 0 ? C.red : C.dim;
   const shortcutStyle = C.cyan;
@@ -101,7 +107,8 @@ function summary() {
     `  search-1:    ${fmt(search1Avg)}`,
     `  evaluator:   ${fmt(evalAvg)}`,
     `  search-2:    ${fmt(search2Avg)} ${C.dim}(only when refinement triggers)${C.reset}`,
-    `  answerer:    ${fmt(answerAvg)}`,
+    `  resolver:    ${fmt(resolverAvg)}`,
+    `  reply:       ${fmt(replyAvg)}`,
     aborts.length > 0
       ? `\n${C.red}⚠ ${aborts.length} pipeline(s) hit the 60s budget — investigate.${C.reset}`
       : '',

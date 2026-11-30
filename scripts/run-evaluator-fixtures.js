@@ -64,7 +64,7 @@ async function main() {
   const raw = await readFile(FIXTURES_PATH, 'utf-8');
   const { fixtures } = JSON.parse(raw);
 
-  console.log(`${C.bold}Evaluator golden-fixture run${C.reset}  ${C.dim}(${fixtures.length} scenarios against real Haiku 4.5)${C.reset}\n`);
+  console.log(`${C.bold}Evaluator golden-fixture run${C.reset}  ${C.dim}(${fixtures.length} scenarios against the gateway alias integrationsbot-internal/chat-model-fast)${C.reset}\n`);
 
   let totalPass = 0;
   let totalFail = 0;
@@ -101,7 +101,7 @@ async function main() {
   console.log(`${'─'.repeat(60)}`);
   console.log(`${C.bold}${totalFixturesClean}/${fixtures.length} fixtures fully clean${C.reset}  ·  ${totalPass}/${total} assertions passed`);
   if (totalFail > 0) {
-    console.log(`${C.yellow}${totalFail} assertion(s) failed — review actual outputs above and decide whether the Evaluator prompt needs tightening before flipping NEW_PIPELINE=true.${C.reset}`);
+    console.log(`${C.yellow}${totalFail} assertion(s) failed — review actual outputs above and decide whether the Evaluator prompt needs tightening.${C.reset}`);
     process.exit(1);
   }
   console.log(`${C.green}All fixtures pass — Evaluator looks healthy.${C.reset}`);

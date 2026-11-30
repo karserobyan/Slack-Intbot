@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "note": "Manual prompt-quality gate for the Resolver stage. Checks STRUCTURE and BOUNDS (required fields, value enums, sensible non-empty steps for high-info cases, involvement for sparse cases) — not exact content (model variance makes string matches brittle). Uses real Sonnet 4.6. Not in CI — run manually.",
+  "note": "Manual prompt-quality gate for the Resolver stage. Checks STRUCTURE and BOUNDS (required fields, value enums, sensible non-empty steps for high-info cases, involvement for sparse cases) — not exact content (model variance makes string matches brittle). Uses the gateway alias (INTBOT_MODEL or integrationsbot-internal/chat-model). Not in CI — run manually.",
   "fixtures": [
     {
       "id": "owner-high-info-zapier",
@@ -50,7 +50,7 @@
     },
     {
       "id": "owner-procore-webhooks",
-      "description": "Case-owner path with good Procore context → valid resolver shape (no specialist prompt)",
+      "description": "Case-owner path with good Procore context → valid resolver shape",
       "input": {
         "cleanedQuestion": "Procore integration intermittently failing webhook delivery to ServiceTitan",
         "teamKnowledge": null,

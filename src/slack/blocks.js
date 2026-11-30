@@ -28,12 +28,9 @@ function clamp(str, max = SECTION_MAX) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-function renderEscapedCode(value) {
-  return `\`${escapeMrkdwn(value)}\``;
-}
-
+// toWellFormed: encodeURIComponent throws on a lone surrogate.
 function encodeActionText(value) {
-  return encodeURIComponent(String(value ?? ''));
+  return encodeURIComponent(String(value ?? '').toWellFormed());
 }
 
 function isLockedSlackRef(ref) {
@@ -163,14 +160,6 @@ function handoffDraftText(data) {
   return clamp(`*Draft*\n${parts.join('\n\n')}`);
 }
 
-/**
- * Builds the Block Kit payload for a successful (non-accounting) response.
- * Stays well under Slack's 50-block limit by capping steps and refs.
- *
- * @param {object} data - Parsed Claude response
- * @returns {Array} Slack blocks array
- */
-
 // Builds the Sources button JSON value, fitting as many refs as possible within
 // Slack's 2000-char button value limit. Tries 3 entries per type, falls back to 2 or 1.
 function _buildSourcesButtonValue(slack_refs, atlassian_refs, kb_refs, diagnosis = null) {
@@ -232,6 +221,14 @@ function handoffContextBlock(involvement) {
   };
 }
 
+/**
+ * Builds the Block Kit payload for a successful (non-accounting) response.
+ * Stays well under Slack's 50-block limit by capping steps and refs.
+ *
+ * @param {object} data - Parsed Claude response
+ * @param {{ isDm?: boolean }} [options]
+ * @returns {Array} Slack blocks array
+ */
 export function buildResponseBlocks(data, { isDm = false } = {}) {
   const blocks = [];
   const conf = CONFIDENCE_META[data.confidence] ?? CONFIDENCE_META.medium;
@@ -253,6 +250,7 @@ export function buildResponseBlocks(data, { isDm = false } = {}) {
     return blocks;
   }
 
+  // 2. Research summary
   const honestHandoff = isHonestHandoff(data);
   const summary = honestHandoff
     ? '*Research*\nNo direct match found.'
@@ -287,7 +285,7 @@ export function buildResponseBlocks(data, { isDm = false } = {}) {
     }
   }
 
-  // 7. Action buttons
+  // 5. Action buttons
   const actionElements = [wrongAnswerButton(data)];
   const sources = sourcesButton(data, slackRefs, atlassianRefs, kbRefs);
   if (sources) actionElements.push(sources);
@@ -386,17 +384,45 @@ function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm
   return blocks;
 }
 
+// Slack caps a button value at 2,000 chars; percent-encoding can grow a
+// non-ASCII character to 9-12 chars, so trim the fields until the value fits.
+const WRONG_ANSWER_VALUE_MAX = 1990;
+
+// Drops a trailing high surrogate left by the cut, so it is not encoded as U+FFFD.
+function sliceText(value, end) {
+  const s = String(value ?? '').slice(0, end);
+  return /[\uD800-\uDBFF]$/.test(s) ? s.slice(0, -1) : s;
+}
+
+function wrongAnswerValue(data) {
+  const fields = {
+    query: sliceText(data._originalQuery, 400),
+    issueTitle: sliceText(data.issue_title, 100),
+    integrationType: sliceText(data.integration_type, 50),
+  };
+  const encode = () => JSON.stringify({
+    query: encodeActionText(fields.query),
+    issueTitle: encodeActionText(fields.issueTitle),
+    integrationType: encodeActionText(fields.integrationType),
+  });
+  let value = encode();
+  for (const key of ['query', 'issueTitle', 'integrationType']) {
+    while (value.length > WRONG_ANSWER_VALUE_MAX && fields[key]) {
+      const drop = Math.max(1, Math.floor((value.length - WRONG_ANSWER_VALUE_MAX) / 9));
+      fields[key] = sliceText(fields[key], fields[key].length - drop);
+      value = encode();
+    }
+  }
+  return value;
+}
+
 function wrongAnswerButton(data) {
   return {
     type: 'button',
     text: { type: 'plain_text', text: '👎 Wrong Answer', emoji: true },
     action_id: 'wrong_answer_modal',
     style: 'danger',
-    value: JSON.stringify({
-      query: encodeActionText((data._originalQuery ?? '').slice(0, 400)),
-      issueTitle: encodeActionText((data.issue_title ?? '').slice(0, 100)),
-      integrationType: encodeActionText((data.integration_type ?? '').slice(0, 50)),
-    }),
+    value: wrongAnswerValue(data),
   };
 }
 
@@ -507,12 +533,12 @@ export function buildThinkingBlocks(_query, { followUp = false } = {}) {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: '*⚙️ Looking into this…*\n○ Team KB\n○ Confluence\n○ Jira',
+        text: '*⚙️ Looking into this…*\n○ Help center\n○ Confluence\n○ Jira',
       },
     },
     {
       type: 'context',
-      elements: [{ type: 'mrkdwn', text: '_Searching Confluence, Jira, Slack, and team KB_' }],
+      elements: [{ type: 'mrkdwn', text: '_Searching Confluence, Jira, Slack, and the help center_' }],
     },
   ];
 }
@@ -598,11 +624,9 @@ export function buildFeedbackModal(context) {
 }
 
 /**
- * Builds Block Kit blocks for a follow-up conversational reply.
- * Middle-ground format: context label + markdown-enabled body.
- * Lighter than the initial structured response but clearly formatted.
+ * Builds the clarifying-question card: a context label + the escaped question.
  *
- * @param {string} text - Claude's plain text follow-up reply
+ * @param {string} text - The interpreter's clarifying question
  * @returns {Array} Slack blocks array
  */
 export function buildFollowUpBlocks(text, { label = 'Follow-up' } = {}) {
@@ -613,7 +637,7 @@ export function buildFollowUpBlocks(text, { label = 'Follow-up' } = {}) {
     },
     {
       type: 'section',
-      text: { type: 'mrkdwn', text },
+      text: { type: 'mrkdwn', text: clamp(escapeMrkdwn(text)) },
     },
   ];
 }
@@ -664,59 +688,7 @@ export function buildHelpBlocks() {
 }
 
 /**
- * Full reference for the case owner. Same audience as the short help card.
- * @returns {Array} Slack blocks array
- */
-export function buildHelpDetailBlocks() {
-  return [
-    {
-      type: 'header',
-      text: { type: 'plain_text', text: '📖 Full Reference', emoji: true },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*What the card shows*\nThe first reply leads with the diagnosis and linked sources. What to do comes after that, in plain language. When the issue belongs in another channel, the card names that channel. A person posts there.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*Confidence*\nThe header shows the confidence of the answer.\n🟢 *High* — it comes straight from a source.\n🟡 *Medium* — part of it is from a related source. Check it.\n🔴 *Low* — there was no direct match. Treat it as a starting point.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*Wrong Answer feedback*\nClick 👎 Wrong Answer → describe the correct answer → goes to pending review in the feedback channel → if approved, the correction is injected into future prompts for the same query type.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*Thread continuation*\nThe first answer is the full reply. After that, a follow-up in the same thread is a chat reply: the summary of the answer, with links when a source has one. It does not open a new card.',
-      },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: '*"No direct match" escalations*\nWhen I output a single escalate step saying I couldn\'t find specific information — that\'s intentional honesty, not a failure. It means searches returned nothing specific for this integration + symptom combination.',
-      },
-    },
-    {
-      type: 'context',
-      elements: [{ type: 'mrkdwn', text: '_IntegrationsBot_' }],
-    },
-  ];
-}
-
-/**
- * Builds the Sources modal shown when an agent clicks 📎 Sources.
+ * Builds the Sources modal shown when an agent clicks 🔍 Sources.
  * Groups refs by type: Slack, Atlassian (Confluence + Jira), Knowledge Base.
  *
  * @param {object} data - { diagnosis, slack_refs, atlassian_refs, kb_refs }
@@ -832,86 +804,6 @@ export function buildExpiredModal() {
   ]);
 }
 
-const CHAT_SOURCE_LABEL = { confluence: '📄 Confluence', jira: '📄 Jira', slack: '💬 Slack', kb: '📖 KB', knowledge: '📚 Team knowledge' };
-
-export function buildChatResolutionBlocks(data) {
-  const blocks = [];
-  const isEscalation = data.escalate === true;
-  const safeTitle = clamp(escapeMrkdwn(data.title), 200);
-  const safeDiagnosis = escapeMrkdwn(data.diagnosis);
-
-  blocks.push({
-    type: 'context',
-    elements: [{ type: 'mrkdwn', text: isEscalation ? '🔴 *Needs escalation*' : '✅ *Root cause found*' }],
-  });
-
-  blocks.push({
-    type: 'section',
-    text: { type: 'mrkdwn', text: clamp(`*${safeTitle}*\n_${safeDiagnosis}_`) },
-  });
-
-  if (isEscalation && data.escalation_path) {
-    blocks.push({
-      type: 'context',
-      elements: [{ type: 'mrkdwn', text: `📍 *Escalation path:* ${escapeMrkdwn(data.escalation_path)}` }],
-    });
-  }
-
-  for (const step of (data.steps ?? []).slice(0, 10)) {
-    const circle = TAG_CIRCLE[step.tag] ?? '⚪';
-    blocks.push({
-      type: 'section',
-      text: { type: 'mrkdwn', text: clamp(`${circle} ${renderEscapedCode(step.tag ?? 'step')} ${escapeMrkdwn(step.text)}`) },
-    });
-  }
-
-  const chips = (data.refs ?? [])
-    .map(r => CHAT_SOURCE_LABEL[r.source])
-    .filter(Boolean);
-  if (chips.length > 0) {
-    blocks.push({
-      type: 'context',
-      elements: [{ type: 'mrkdwn', text: `_Verified: ${chips.join('  ·  ')}_` }],
-    });
-  }
-
-  blocks.push({ type: 'divider' });
-
-  const actionElements = [
-    {
-      type: 'button',
-      text: { type: 'plain_text', text: '👎 Wrong Answer', emoji: true },
-      action_id: 'wrong_answer_modal',
-      style: 'danger',
-      value: JSON.stringify({
-        query: encodeActionText((data.title ?? '').slice(0, 400)),
-        issueTitle: encodeActionText((data.title ?? '').slice(0, 100)),
-        integrationType: '',
-      }),
-    },
-  ];
-
-  if (isEscalation && data.suggested_channel_post) {
-    actionElements.push({
-      type: 'button',
-      text: { type: 'plain_text', text: '📋 Channel post', emoji: true },
-      action_id: 'copy_channel_post',
-      value: (data.suggested_channel_post ?? '').slice(0, 2000),
-    });
-  }
-
-  actionElements.push({
-    type: 'button',
-    text: { type: 'plain_text', text: '💬 New chat', emoji: true },
-    action_id: 'new_chat',
-    value: 'new_chat',
-  });
-
-  blocks.push({ type: 'actions', elements: actionElements });
-
-  return blocks;
-}
-
 /**
  * Compact block-kit for the auto-answer drafts channel.
  * Layout: link to original + author → question → research summary → numbered steps →
@@ -924,8 +816,7 @@ export function buildAutoAnswerBlocks({ originalUrl, sourceChannelId, originalUs
   const headerParts = ['🔔 New post'];
   if (sourceChannelId) headerParts.push(`in <#${sourceChannelId}>`);
   if (originalUserId) headerParts.push(`by <@${originalUserId}>`);
-  if (originalUrl) headerParts.push(`· <${originalUrl}|View original>`);
-  if (originalUrl) headerParts[headerParts.length - 1] = `· ${safeSlackLink(originalUrl, 'View original')}`;
+  if (originalUrl) headerParts.push(`· ${safeSlackLink(originalUrl, 'View original')}`);
   blocks.push({
     type: 'context',
     elements: [{ type: 'mrkdwn', text: headerParts.join(' ') }],
@@ -978,13 +869,9 @@ export function buildAutoAnswerBlocks({ originalUrl, sourceChannelId, originalUs
   return blocks;
 }
 
-function capitalizeFirst(s) {
-  return s ? s[0].toUpperCase() + s.slice(1) : s;
-}
-
-const TOOL_LABEL = { kb: 'Team KB', confluence: 'Confluence', jira: 'Jira' };
+const TOOL_LABEL = { kb: 'Help center', confluence: 'Confluence', jira: 'Jira' };
 const KNOWN_TOOLS = ['kb', 'confluence', 'jira'];
-const DEFAULT_STATUS = '_Searching Confluence, Jira, Slack, and team KB_';
+const DEFAULT_STATUS = '_Searching Confluence, Jira, Slack, and the help center_';
 
 function truncateQuery(q, max = 60) {
   if (!q) return '';

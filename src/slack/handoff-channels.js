@@ -15,18 +15,13 @@ Reply with JSON only: {"channel":"#name","suggestions":[]} or {"channel":null,"s
 
 let channelCache = { at: 0, token: '', channels: [] };
 
-export function normalizeChannelName(channel) {
+function normalizeChannelName(channel) {
   const raw = String(channel ?? '').trim().replace(/^#/, '').toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(raw)) return null;
   return `#${raw}`;
 }
 
-export function lookupHandoffChannel(channel) {
-  const name = normalizeChannelName(channel);
-  return name ? { channel: name } : null;
-}
-
-export function isListedChannel(channel, channels) {
+function isListedChannel(channel, channels) {
   const name = normalizeChannelName(channel);
   if (!name || !Array.isArray(channels)) return false;
   return channels.some((entry) => normalizeChannelName(entry.name) === name);
@@ -113,29 +108,16 @@ export async function settleInvolvement(involvement, contextText, channels = [],
   };
 }
 
-export function buildHandoffMessage({ title, diagnosis, steps, customerMessage, reason, channel, sourceRef }) {
-  // title, diagnosis, steps, and reason arrive already escaped from the button.
-  const lines = [`*Handoff to ${channel}*`];
-  if (title) lines.push(title);
-  if (diagnosis) lines.push(diagnosis);
-  const stepLines = (steps ?? []).slice(0, 8).map((step, index) => {
-    const num = step.num ?? index + 1;
-    const head = step.title ? `${num}. ${step.title}` : `${num}.`;
-    return step.detail ? `${head} — ${step.detail}` : head;
-  });
-  if (stepLines.length) lines.push(stepLines.join('\n'));
-  if (customerMessage) lines.push(`Customer draft: ${customerMessage}`);
-  if (reason) lines.push(reason);
-  if (sourceRef) lines.push(sourceRef);
-  return lines.join('\n\n').slice(0, 3500);
-}
-
 function usableToken(token) {
   return Boolean(token) && token !== 'xoxb-replace-me' && token !== 'xoxp-replace-me';
 }
 
+function channelListToken() {
+  return [process.env.SLACK_USER_TOKEN, process.env.SLACK_BOT_TOKEN].find(usableToken);
+}
+
 export async function listPostableChannels({
-  token = process.env.SLACK_USER_TOKEN || process.env.SLACK_BOT_TOKEN,
+  token = channelListToken(),
   fetchImpl = globalThis.fetch,
   signal,
   now = Date.now(),

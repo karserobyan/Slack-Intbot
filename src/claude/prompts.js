@@ -1,7 +1,7 @@
 /**
  * Parses Claude's JSON response string into an object.
  * Strips any accidental markdown fences before parsing.
- * Logs the raw text at debug level always, and at error level on parse failure.
+ * Logs the raw text when LOG_LEVEL=debug, and at error level on parse failure.
  * @param {string} text
  * @returns {object}
  */
@@ -33,8 +33,6 @@ export function parseClaudeResponse(text) {
  * @returns {string}
  */
 export function summarizeResultForHistory(result) {
-  if (result.is_accounting_topic) return '';
-
   const lines = [];
 
   if (result.customer_message) {

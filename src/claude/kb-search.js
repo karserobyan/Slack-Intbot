@@ -1,10 +1,6 @@
 /**
- * Knowledge Base search backed by Anthropic's web_search tool, scoped to
- * help.servicetitan.com. Returns public, customer-shareable KB URLs.
- *
- * Why not Google Custom Search: avoids a separate GCP project + enable-API +
- * billing surface that has repeatedly broken. Anthropic API is already a hard
- * dependency of the bot, so this collapses one failure mode.
+ * Help center search: the web_search tool through the ServiceTitan AI Gateway,
+ * scoped to help.servicetitan.com. Returns public, customer-shareable KB URLs.
  */
 
 import { messagesUrl, HAIKU_MODEL } from './anthropic-config.js';

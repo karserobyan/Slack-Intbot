@@ -7,58 +7,64 @@ description: Use when changing IntegrationsBot (this Slack bot), its pipeline, a
 
 Internal Slack bot for ServiceTitan integrations support people who own the case. One audience. There is no CSA mode and no Specialist mode.
 
-Product summary for a new chat: `docs/bot-briefing.md`.
+This file is the edit contract: the rules a change must keep. What the bot does in detail (limits, caches, data files, card layouts, flows) is in `docs/functionality-overview.md`. Setup and environment variables are in `README.md`.
 
 ## Standing plan
 
 Memorized 2026-10-02. Full writeup: `docs/superpowers/plans/2026-10-02-no-channel-posts.md`.
 
-The bot answers in the thread or DM where someone asked. It does not post into any other channel. It names the channel that should receive the issue, or a few suggestions when no single channel owns it, and it gives one draft to paste there: the diagnosis, the steps, and the customer message when there is one. A person posts that draft.
+The bot answers in the thread or DM where someone asked. It does not post a handoff, a draft, or an answer into any other team's channel. It names the channel that should receive the issue, or a few suggestions when no single channel owns it, and it gives one draft to paste there: the diagnosis, the steps, and the customer message when there is one. A person posts that draft.
 
 Do not add a button or action that calls `chat.postMessage` into a destination channel or back into a source thread. There is no Send handoff button and no Post to thread button.
 
-Channel choice stays. Haiku reads the issue against `conversations.list`. One clear listed channel is `channel`, with `suggestions` empty. When several listed channels could receive it, `channel` is null and `suggestions` holds up to 3 of them. Unlisted names are dropped. A failed choice or no fit means both are empty. Channel names are not hardcoded.
+What the bot does post, all intentional:
 
-Follow-ups pass `[PRIOR CASE]` and must not repeat steps already given. The first answer is the case card. From the next message in that thread, the bot is a chat: one reply, the summary plus a short sentence naming the sources that shaped it, with no new case card.
+- The answer, clarifying question, follow-up reply, help card, accounting redirect, greeting, rate-limit notice, or error, in the thread or DM where someone asked.
+- In the review channel (`FEEDBACK_REVIEW_CHANNEL_ID`): Wrong Answer review cards, knowledge nomination cards, updates to those cards after Approve or Reject, and the "Knowledge entry approved and saved" or write-failure alert after a nomination approval.
+- DMs to the person who sent Wrong Answer feedback: saved, could not save, approved, or not applied. An ephemeral "not authorized" reply to a non-moderator who clicks Approve or Reject.
+- In the bot's DM: the welcome card on `app_home_opened`, a session card on New chat, and the thread prompt on "Ask an integration question".
+- Auto-answer (only when `AUTO_ANSWER_ENABLED=true`): a private draft into `AUTO_ANSWER_TARGET_CHANNEL`, plus a short notice there when the pipeline fails or wants to clarify. Nothing is posted back into the source thread.
+
+Channel choice stays. A Haiku call reads the issue against `conversations.list`. One clear listed channel is `channel`, with `suggestions` empty. When several listed channels could receive it, `channel` is null and `suggestions` holds up to 3 of them. Unlisted names are dropped. A failed choice or no fit means both are empty. Channel names are not hardcoded.
+
+Follow-ups pass `[PRIOR CASE]` and must not repeat steps already given. The first answer is the case card. From the next message in that thread, the bot is a chat: one reply, the summary with the sources it names linked, and no new case card.
 
 Accounting stays a keyword redirect in the asking thread. The bot does not post into that channel.
 
-Auto-answer may still post a private draft into `AUTO_ANSWER_TARGET_CHANNEL`. It must not post into the original thread.
-
-Parked, and not to be started unless the user asks again: audit logs, CSA or Specialist roles, step-level source lines. If Reply fails and the 60s cap has not fired, return the Resolver answer with no customer draft. If the cap has fired, the request still fails.
-
 ## Runtime
 
-Node.js ESM (`import` / `export`). Entry `src/index.js`. Tests are plain `assert` in `test.js`.
+Node.js ESM (`import` / `export`), Node 20.3 or newer. Entry `src/index.js`. Tests are plain `assert` in `test.js`.
 
 ```bash
 node test.js
 ```
 
-Zero failures before a PR. `npm test` is the same command.
+Zero failures before a PR. `npm test` is the same command. The suite is hermetic: `test/setup-env.js` strips ambient overrides and `.env`, and tests that write data files use temp files. Keep it that way: a new test that writes must point the writer at a temp file.
 
 ## Pipeline
 
 `runPipeline({ rawQuery, threadHistory, onProgress, allowClarify })` in `src/claude/pipeline.js`. No `role` argument.
 
-1. **Intake** — `runInterpreter` (Haiku). May return a clarifying question only when `allowClarify` is true and `question_confidence` is `low`.
-2. **Research** — `executeSearchPlan`, then `runEvaluator`. At most one refined search. The first plan always includes Confluence, Jira, Slack, and the help center, even when Intake omitted one. Confluence search is the Internal Product Documentation space (`IPD`) only. A page from another space is dropped. Each IPD hit is opened, and the answer reads that page body. The short search clip stays on the ref. A token starting with `ATATT` is scoped: that call goes to `api.atlassian.com` with the site cloud id. `ATLASSIAN_CONFLUENCE_API_TOKEN` and `ATLASSIAN_JIRA_API_TOKEN` override `ATLASSIAN_API_TOKEN` for that app. Page and issue links stay on the ServiceTitan site.
-3. **Resolver** — `runResolver`. Diagnosis, steps, confidence, involvement. It sets `channel` to null. The diagnosis is kept when it is about the same subject as the research, including a plain-language reading of that research. A step that does not touch the research is dropped. A diagnosis about a different product, or one that hedges with "likely", "probably", "may be", or "could be", is replaced with the honest low-confidence handoff before Reply runs.
-4. **Handoff channel** — one Haiku call (`integrationsbot-internal/chat-model-fast`, 15s, `maxRetries: 0`) reads the issue against every channel `conversations.list` returned. It may name one listed channel, or up to 3 suggestions when no single channel owns the issue. A throw leaves both empty and does not fail the request. The call shares the pipeline abort signal. It runs only when involvement is needed and the channel list is non-empty.
+1. **Intake** — `runInterpreter` (Haiku). Returns a clarifying question only when `allowClarify` is true and `question_confidence` is `low`; if Intake gave no question text, the pipeline uses a generic one. Follow-ups pass `allowClarify: false`.
+2. **Research** — `executeSearchPlan`, then `runEvaluator`. At most one refined search. `ensureSourceCoverage` makes the first plan include Confluence, Jira, Slack, and the help center, even when Intake omitted one. Confluence search is the Internal Product Documentation space (`IPD`) only; a page from another space is dropped. Each IPD hit is opened and the Resolver reads that page body; the short search clip stays on the ref. A token starting with `ATATT` is scoped: that call goes to `api.atlassian.com` with the site cloud id. `ATLASSIAN_CONFLUENCE_API_TOKEN` and `ATLASSIAN_JIRA_API_TOKEN` override `ATLASSIAN_API_TOKEN` for that app. Slack search is the Web API `search.messages` with `SLACK_USER_TOKEN`; only channels Slack marks public are kept.
+3. **Resolver** — `runResolver`. Diagnosis, steps, confidence, involvement. It sets `channel` to null. Then `applyGrounding`: the diagnosis is kept when its words are covered by the research, `knowledge.md`, or the thread history, including a plain-language reading of that research. A step that does not touch that evidence is dropped. A diagnosis about something else, or one that hedges with "likely", "probably", "may be", or "could be", is replaced with the honest low-confidence handoff before Reply runs.
+4. **Handoff channel** — one Haiku call (`integrationsbot-internal/chat-model-fast`, 15s, `maxRetries: 0`) reads the issue against every channel `conversations.list` returned. That list includes the private channels the token can see; whether it should is an open decision, so do not describe it as intended. It may name one listed channel, or up to 3 suggestions. A throw leaves both empty and does not fail the request. The call shares the pipeline abort signal. It runs only when involvement is needed and the channel list is non-empty.
 5. **Reply** — `runReply` only when `customerWasMentioned(interpreterResult)` is true (`entities.customer_mentioned === true`). Reply emits `customer_message` only, and only from facts Resolver and Research already produced. If Reply fails and the 60s cap has not fired, return the Resolver answer with no customer draft. If the cap has fired, the request still fails.
 
-Hard cap is 60 seconds (`HARD_CAP_MS`). One `AbortController` covers the whole run. Each model call uses `AbortSignal.any` with its own timeout. Anthropic clients set `maxRetries: 0`. Resolver may retry once on a transient error if the pipeline signal is still live. Follow-ups pass `allowClarify: false`. If that capped Resolver is missing `issue_title`, or has neither steps nor a diagnosis, coerce to issue title `Not enough detail to resolve`, confidence `low`, one escalate step, and involvement engineering. A chat reply with a diagnosis and no new steps is kept. Channel stays null unless the handoff choice names a listed channel.
+After the stages, every ref the searches returned is merged onto the answer by URL, and each help-center ref is appended to `data/knowledge.md` as an unreviewed `[kb]` line.
+
+Hard cap is 60 seconds (`HARD_CAP_MS`). One `AbortController` covers the whole run. Each model call uses `AbortSignal.any` with its own timeout. Anthropic clients set `maxRetries: 0`. Resolver may retry once on a transient error if the pipeline signal is still live. If a capped follow-up Resolver is missing `issue_title`, or has neither steps nor a diagnosis, coerce to issue title `Not enough detail to resolve`, confidence `low`, one escalate step, and involvement engineering. A chat reply with a diagnosis and no new steps is kept. Channel stays null unless the handoff choice names a listed channel.
 
 Models already chosen:
 
 - Interpreter, evaluator, handoff channel, KB web search: `integrationsbot-internal/chat-model-fast` (haiku-5-5)
 - Resolver and Reply: `process.env.INTBOT_MODEL` or `integrationsbot-internal/chat-model` (sonnet-5-5)
 - The gateway accepts only these aliases; a raw model name returns 403. `src/claude/anthropic-config.js` is the one place they are set.
-- Every call goes to `INTBOT_GATEWAY_URL` (default `https://servicetitanint.truefoundry.cloud/api/llm`) plus `/v1/messages`, with `ANTHROPIC_API_KEY` as `x-api-key`. Ambient `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` are ignored on purpose.
+- Every call goes to `INTBOT_GATEWAY_URL` (default `https://servicetitanint.truefoundry.cloud/api/llm`) plus `/v1/messages`, with `ANTHROPIC_API_KEY` as `x-api-key`. `INTBOT_GATEWAY_URL` and `INTBOT_MODEL` are the only overrides; ambient `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` are ignored on purpose.
 
 Do not switch these to Opus, adaptive thinking, or streaming unless the task says so. Do not add SDK retries. KB search calls the Messages API with `web_search_20250305` scoped to `help.servicetitan.com`; leave that tool type unless a task is specifically about KB search.
 
-Accounting is `isAccountingTopic` in `src/utils/accounting-filter.js`, before any model call. Redirect channel is `#ask-partner-enabled-accounting-integrations`.
+Accounting is `isAccountingTopic` in `src/utils/accounting-filter.js`, before any model call. Redirect channel is `ACCOUNTING_REDIRECT_CHANNEL` (`#ask-partner-enabled-accounting-integrations`).
 
 ## Answer contract
 
@@ -66,7 +72,7 @@ Accounting is `isAccountingTopic` in `src/utils/accounting-filter.js`, before an
 
 Resolver fields: `issue_title`, `integration_type`, `confidence` (`high`|`medium`|`low`), `diagnosis`, `steps` (`num`, `title`, `detail`, `tag` of `action`|`backend`|`verify`|`escalate`), `involvement` (`needed`, `who`, `reason`, `channel`), `slack_refs`, `atlassian_refs`, `kb_refs`, `sources_used`.
 
-`involvement.needed === false` means `who` and `channel` are null. `needed === true` means `who` is `engineering`, `partner`, or `leads`. `channel` is not stored. After the Resolver, Haiku reads the issue and the live channel list. One clear listed channel is `channel`. When no single channel owns the issue, `suggestions` holds up to 3 listed channels and `channel` is null. The card shows the name, or "Could go to" those suggestions. The bot does not post it. Resolver sets `channel` to null. Follow-ups pass `[PRIOR CASE]` into the Resolver and must not repeat steps already given.
+`involvement.needed === false` means `who` and `channel` are null. `needed === true` means `who` is `engineering`, `partner`, or `leads`. `settleInvolvement` then adds `suggestions` and may set `channel` from the live list. The card shows the name, or "Could go to" those suggestions. The bot does not post it.
 
 Reply field: `customer_message` only. Resolver must not emit it. The pipeline attaches it after Reply.
 
@@ -78,33 +84,68 @@ Not model output: `customer_message` on the Resolver, `is_accounting_topic`, `cl
 
 ## Slack card
 
-`buildResponseBlocks(data, { isDm = false })` in `src/slack/blocks.js` is the first answer, written so anyone can use it. The layout follows `data._intent`, which the pipeline copies from Intake and the cache keeps; `layoutFor` in `src/slack/answer-layout.js` picks it. `how-to` and `integration-setup` get the guide layout: header, *Start here* (the best guide link, always one of the returned KB or Confluence refs via `pickGuide`, never invented), at most 5 one-line steps. `policy` and `troubleshooting` get the answer layout: header, *Answer* (at most 3 sentences, always keeping the cited one), at most 3 one-line steps. A missing or `unclear` intent keeps the full layout: header, research summary, plain steps under *What to do* (cap 20, no internal tag codes), a channel line and one inline *Draft* section only when another team should take it, actions. The compact layouts show the channel line but not the draft, and add a `Sources:` line when refs exist and no card text links one. A finished answer does not add a role line. When a channel is named, the line is `This belongs in #channel`. When several could receive it, the line is `Could go to` those channels. The draft (inline on the full layout, behind the Draft button on the compact ones) is plain text: the diagnosis, the steps, and `customer_message` when one exists. The same draft is what they paste into whichever channel they choose. An empty draft is omitted. When the answer is the no-match handoff, the card says "No direct match found.", skips that step, and the draft is the question. The bot does not post it. The research summary is the diagnosis. It gives the summary, then one short sentence naming only the sources that changed the answer, linked with `safeSlackLink` when the host is allowlisted. The 🔍 Sources button stores every link, including hits the sentence does not name. Private channels, DMs, and channels Slack does not mark public are locked and are not searched into the answer or shown. Message text and excerpts stay off the card. The auto-answer review card does not render `customer_message`. Neither card shows word-only source chips. The full layout and the auto-answer review card lead with the research summary. Found Slack, Confluence, Jira, and KB refs are merged onto the answer by URL, including when the Resolver already cited one. A follow-up uses `buildThreadReplyBlocks`: one section, the diagnosis written as a chat reply, with the sources it names linked in that sentence. No header, steps, draft, or buttons. The placeholder is `Replying…`. Actions on the compact cards, in order: Full steps (guide layout: whenever there is research; answer layout: only when something was cut), Draft (when another team should take it), Sources when any refs exist, Wrong Answer, New chat in DMs. The full layout has Wrong Answer, Sources, New chat. Full steps and Draft open modals (`src/slack/card-modals.js`) from the in-memory card store (`src/slack/card-store.js`: `rememberCard(view)` returns a random 12-hex id carried as `_cardId` (transient, never cached), one id per rendered card, 24 h via `CARD_TTL_MS`, max 300 cards, lost on restart, independent of the answer cache and `CACHE_MIN_MS`; full-layout cards are not stored); a missing card opens the "Answer expired" modal. No button posts into another channel. No Show Specialist Detail. No role filter on sources. `filterRefsForRole` does not exist.
+`buildResponseBlocks(data, { isDm = false })` in `src/slack/blocks.js` builds the first answer. `layoutFor(data._intent)` in `src/slack/answer-layout.js` picks the layout: guide (`how-to`, `integration-setup`), answer (`policy`, `troubleshooting`), or the full layout (missing or `unclear`). Layout details, button order, and the card store are in `docs/functionality-overview.md` §7. A follow-up uses `buildThreadReplyBlocks`. The auto-answer review card (`buildAutoAnswerBlocks`) does not render `customer_message`.
 
-Escape user and model text with `escapeMrkdwn`. Stay well under Slack's 50-block limit. Button values stay small.
+Invariants:
 
-Mention handler is `src/handlers/mention.js`. It does not read Slack titles or detect a role. Help is `buildHelpBlocks` for everyone. Steward (wrong answer and `knowledge.md`) stays human-approved.
+- No button posts into another channel. No Show Specialist Detail. No role filter on sources. `filterRefsForRole` does not exist.
+- Escape user and model text with `escapeMrkdwn`; build links with `safeSlackLink` (HTTPS on the allowlisted ServiceTitan hosts only). Stay well under Slack's 50-block limit. Every button value stays under Slack's 2,000-character limit.
+- Full steps and Draft read `src/slack/card-store.js` through `src/slack/card-modals.js`. `rememberCard(view)` returns a random 12-hex id carried as `_cardId`, which is transient and never cached. Full-layout cards are not stored. A missing card opens "Answer expired".
 
-There is one audience. Quality shadow records do not store a role. Sources that used to be marked `specialist_only` are `internal`: they still show on the card, and they do not become customer-facing knowledge by themselves. Old shadow rows that still say `specialist_only` are read as `internal`.
+What sources can show, exactly:
+
+- Slack refs come only from channels Slack marks public. Private channels, DMs, and group DMs are dropped before the answer and are never shown.
+- The research text names only the sources that shaped it and links them when the host is allowlisted.
+- The 🔍 Sources button does not store every link. Its value holds at most 3 refs per type (falling back to 2, then 1, to fit), each URL cut to 150 characters, title to 60, and the diagnosis to 300. The modal shows only what is in that value.
+- The compact cards add a `Sources:` line (up to 3 links) when refs exist and nothing on the card links one. Its link labels are the ref titles, and a Slack ref's title is the message text (up to 200 characters), so public Slack message text can appear on the card. The Sources modal shows the same title cut to 60 characters.
+
+Mention handler is `src/handlers/mention.js`. It does not read Slack titles or detect a role. Help is `buildHelpBlocks` for everyone.
+
+Wrong Answer corrections and knowledge nominations are human-approved: only users in `MODERATOR_USER_IDS` can Approve or Reject, and with it unset every click is refused. The `[kb]` auto-save into `data/knowledge.md` is not reviewed, and the whole file goes into every Resolver prompt.
+
+Quality shadow records do not store a role. Sources that used to be marked `specialist_only` are `internal`: they still show on the card, and they do not become customer-facing knowledge by themselves. Old shadow rows that still say `specialist_only` are read as `internal`.
 
 ## Where to edit
 
 | Change | File |
 |---|---|
 | Field names | `src/claude/answer-schema.js` first, then every consumer |
-| Resolver / Reply prompts | `src/claude/prompts/resolver.js`, `src/claude/prompts/reply.js` |
-| Model calls for those stages | `src/claude/answerer.js` |
-| Stage order, cap, Reply gate | `src/claude/pipeline.js` |
-| Channel / DM delivery | `src/handlers/mention.js`, `src/handlers/dm.js` |
-| Cards | `src/slack/blocks.js`, `src/slack/answer-layout.js` |
-| Assertions | `test.js`, `test/fixtures/` |
+| Stage prompts | `src/claude/prompts/interpreter.js`, `evaluator.js`, `resolver.js`, `reply.js` |
+| Model calls | `src/claude/interpreter.js`, `evaluator.js`, `answerer.js` (Resolver, Reply), `handoff-chooser.js`, `kb-search.js`; aliases and gateway URL in `anthropic-config.js` |
+| Stage order, cap, Reply gate, grounding | `src/claude/pipeline.js`, `src/claude/grounding.js` |
+| Search | `src/claude/search-executor.js`, `atlassian-search.js`, `kb-search.js`, `src/slack/search-client.js` |
+| Handoff channel | `src/slack/handoff-channels.js`, `src/claude/handoff-chooser.js` |
+| Fast paths, cache use, delivery, nomination trigger | `src/handlers/mention.js` |
+| DM welcome, session, New chat | `src/handlers/dm.js` |
+| Auto-answer (owner's personal feature; change only when asked) | `src/handlers/auto-answer.js` |
+| Card layout | `src/slack/blocks.js`, `src/slack/answer-layout.js` |
+| Full steps and Draft | `src/slack/card-modals.js`, `src/slack/card-store.js` |
+| Button and modal handlers | `src/index.js` |
+| Escaping and link allowlist | `src/slack/mrkdwn.js` |
+| Wrong Answer feedback and moderation | `src/slack/feedback.js`, `feedback-submission.js`, `review-actions.js`, `moderation.js`, `src/utils/feedback-channel.js` |
+| Nominations and the knowledge file | `src/slack/nominations.js`, `knowledge-writer.js`, `knowledge.js` |
+| Answer cache, thread history, rate limit | `src/slack/cache.js`, `conversation.js`, `src/utils/rate-limiter.js` |
+| Accounting redirect | `src/utils/accounting-filter.js` |
+| Quality shadow layer | `src/quality/*`, `src/slack/source-policy.js` |
+| Assertions | `test.js`, `test/setup-env.js`, `test/fixtures/` |
 
 A new answer field lands in the schema, the prompt, the pipeline, the card, and tests in the same change. A new stage shares the pipeline abort signal and the 60s cap.
 
-## Parked
+## Decisions / parked
 
-Audit logs are parked. Do not build them unless the user asks again.
+Decided, do not undo unless the user asks:
 
-`docs/superpowers/specs/2026-04-23-kibana-audit-log-design.md` is the old writeup. It is not the plan. It puts a routing button in front of every new mention and calls `query.js`, which is gone. If this is resumed, Intake gets an `audit` intent, that path calls Elasticsearch MCP, and troubleshooting stays on Resolver and Reply. Reserved env names, unread by the bot: `ES_MCP_URL` (`https://es-aux-mcp.st.dev/mcp`) and `ES_MCP_TOKEN` (unset).
+- Customer Support Advocates and the Specialist audience are gone. Do not restore them. Escalation means another team, not "find an Integrations Specialist."
+- Do not hardcode a map of issue types to channel names. The live channel list is the source.
+- Do not post a handoff, a draft, or an answer into a channel other than the conversation that asked, except the private auto-answer target channel.
+
+Parked, not to be started unless the user asks again:
+
+- Audit logs. `docs/superpowers/specs/2026-04-23-kibana-audit-log-design.md` is the old writeup. It is not the plan. It puts a routing button in front of every new mention and calls `query.js`, which is gone. If this is resumed, Intake gets an `audit` intent, that path calls Elasticsearch MCP, and troubleshooting stays on Resolver and Reply. Reserved env names, unread by the bot: `ES_MCP_URL` (`https://es-aux-mcp.st.dev/mcp`) and `ES_MCP_TOKEN` (unset).
+- CSA or Specialist roles.
+- Step-level source lines under each step.
+
+Open, waiting on the owner (describe the code as it is; do not present these as intended): private channels in the handoff channel list; the `GET /health` block in `src/index.js` that never registers; whether the `[kb]` auto-save should keep writing unreviewed lines into `knowledge.md`.
 
 ## Style
 

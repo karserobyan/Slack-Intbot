@@ -1,4 +1,4 @@
-import { isAccountingTopic } from '../utils/accounting-filter.js';
+import { isAccountingTopic, ACCOUNTING_REDIRECT_CHANNEL } from '../utils/accounting-filter.js';
 import { summarizeResultForHistory } from '../claude/prompts.js';
 import { getHistory, hasHistory, appendToHistory } from '../slack/conversation.js';
 import {
@@ -17,6 +17,7 @@ import { layoutFor } from '../slack/answer-layout.js';
 import { checkRateLimit, rateLimitResetIn } from '../utils/rate-limiter.js';
 import { nominateResponse } from '../slack/nominations.js';
 import { runPipeline } from '../claude/pipeline.js';
+import { escapeMrkdwn } from '../slack/mrkdwn.js';
 import { recordQualityShadow } from '../quality/shadow-recorder.js';
 
 function stripBotMention(text) {
@@ -37,7 +38,7 @@ export function stripTransient(data) {
 
 // Returns a shallow clone of a (possibly cached) result with the per-request
 // fields freshly attached for THIS thread/channel.
-export function withRequestContext(data, { query, threadTs, channelId }) {
+export function withRequestContext(data, { query }) {
   const view = stripTransient(data);
   view._originalQuery = query;
   return view;
@@ -60,13 +61,13 @@ async function deliverPipelineResult({
 }) {
   if (pipelineResult.clarifying_question) {
     const qText = pipelineResult.clarifying_question;
-    const blocks = buildFollowUpBlocks(qText, followUp ? { label: 'Diagnosing…' } : undefined);
+    const blocks = buildFollowUpBlocks(qText);
     if (thinkingTs) {
-      await client.chat.update({ channel: channelId, ts: thinkingTs, blocks, text: qText.slice(0, 200) }).catch(async () => {
-        await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: qText.slice(0, 200) });
+      await client.chat.update({ channel: channelId, ts: thinkingTs, blocks, text: escapeMrkdwn(qText.slice(0, 200)) }).catch(async () => {
+        await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: escapeMrkdwn(qText.slice(0, 200)) });
       });
     } else {
-      await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: qText.slice(0, 200) });
+      await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: escapeMrkdwn(qText.slice(0, 200)) });
     }
     appendToHistory(threadTs, [
       { role: 'user', content: query },
@@ -78,12 +79,12 @@ async function deliverPipelineResult({
   const cleanedKey = pipelineResult._cleanedQuestion;
   delete pipelineResult._cleanedQuestion;
 
-  const view = withRequestContext(pipelineResult, { query, threadTs, channelId });
+  const view = withRequestContext(pipelineResult, { query });
   if (!followUp) attachCardId(view);
   const blocks = followUp ? buildThreadReplyBlocks(view) : buildResponseBlocks(view, { isDm });
   const fallbackText = followUp
-    ? String(view.diagnosis ?? view.issue_title ?? query).slice(0, 200)
-    : `Troubleshooting: ${view.issue_title} (${view.integration_type})`;
+    ? escapeMrkdwn(String(view.diagnosis ?? view.issue_title ?? query).slice(0, 200))
+    : `Troubleshooting: ${escapeMrkdwn(view.issue_title)} (${escapeMrkdwn(view.integration_type)})`;
 
   if (thinkingTs) {
     await client.chat.update({ channel: channelId, ts: thinkingTs, blocks, text: fallbackText }).catch(async () => {
@@ -188,7 +189,7 @@ export async function handleQuery({ rawText, channelId, threadTs, client, userId
       channel: channelId,
       thread_ts: threadTs,
       blocks: buildAccountingRedirectBlocks(query),
-      text: 'This question is about accounting integrations — please redirect to #ask-partner-enabled-accounting-integrations.',
+      text: `This question is about accounting integrations — please redirect to ${ACCOUNTING_REDIRECT_CHANNEL}.`,
     });
     return;
   }
@@ -266,13 +267,13 @@ export async function handleQuery({ rawText, channelId, threadTs, client, userId
     const cachedIntegration = (cached.integration_type ?? 'unknown').slice(0, 50);
     const cachedSources = (cached.sources_used ?? []).join(',') || 'none';
     console.info(`[query] cache-hit confidence=${cached.confidence ?? 'unknown'} integration=${cachedIntegration} sources=${cachedSources}`);
-    const cachedView = withRequestContext(cached, { query, threadTs, channelId });
+    const cachedView = withRequestContext(cached, { query });
     attachCardId(cachedView);
     await client.chat.postMessage({
       channel: channelId,
       thread_ts: threadTs,
       blocks: buildResponseBlocks(cachedView, { isDm }),
-      text: `Troubleshooting steps for: ${cachedView.issue_title}`,
+      text: `Troubleshooting steps for: ${escapeMrkdwn(cachedView.issue_title)}`,
     });
     appendToHistory(threadTs, [
       { role: 'user', content: query },

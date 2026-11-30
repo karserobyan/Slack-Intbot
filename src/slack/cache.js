@@ -1,5 +1,5 @@
 /**
- * In-memory LRU-style cache for Claude responses.
+ * In-memory FIFO cache for Claude responses (hits do not reorder entries).
  *
  * Key design:
  * - TTL: 1 hour (configurable via CACHE_TTL_MS env var)
@@ -24,7 +24,7 @@ let _misses = 0;
  * @param {string} query
  * @returns {string}
  */
-export function cacheKey(query) {
+function cacheKey(query) {
   return query.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 

@@ -15,9 +15,7 @@ import {
   buildErrorBlocks,
   buildFollowUpBlocks,
   buildHelpBlocks,
-  buildHelpDetailBlocks,
   buildSourcesModal,
-  buildChatResolutionBlocks,
   buildProgressBlocks,
   buildThreadReplyBlocks,
   buildFullStepsModal,
@@ -38,7 +36,6 @@ import { buildNominationBlocks, nominateResponse, approveNomination, rejectNomin
 import {
   getModeratorIds,
   isAuthorizedModerator,
-  requireAuthorizedModerator,
   sendUnauthorizedResponse,
 } from './src/slack/moderation.js';
 import {
@@ -48,8 +45,8 @@ import {
 import { tmpdir } from 'node:os';
 import { rm, mkdtemp } from 'node:fs/promises';
 import { deepEqual } from 'node:assert/strict';
-import { buildChannelPostModal } from './src/slack/modal.js';
-import { settleInvolvement, buildHandoffMessage, listPostableChannels, chooseHandoffChannel } from './src/slack/handoff-channels.js';
+import { spawnSync } from 'node:child_process';
+import { settleInvolvement, listPostableChannels, chooseHandoffChannel } from './src/slack/handoff-channels.js';
 import {
   appendKbArticle,
   appendBotResponse,
@@ -107,6 +104,12 @@ import { _setKnowledgeFileForTest } from './src/slack/knowledge.js';
 
 // The ignored local data/knowledge.md would otherwise feed the pipeline tests' evidence.
 _setKnowledgeFileForTest(join(tmpdir(), 'intbot-test-no-such-dir', 'knowledge.md'));
+
+// Feedback and the knowledge writer must never touch the real data/ files.
+const testDataDir = await mkdtemp(join(tmpdir(), 'intbot-test-data-'));
+_setFeedbackStorageForTest({ dir: testDataDir });
+const hermeticKbFile = join(testDataDir, 'knowledge-writer-default.md');
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 
 let passed = 0;
 let failed = 0;
@@ -186,7 +189,6 @@ assert(SONNET_MODEL === 'integrationsbot-internal/chat-model', 'the answer uses 
   }
 }
 
-// ── 1. Accounting Filter ─────────────────────────────────────────────────────
 console.log('\n🔹 Accounting Filter');
 
 assert(isAccountingTopic('How do I connect QuickBooks?') === true, 'Detects QuickBooks');
@@ -210,7 +212,6 @@ assert(isAccountingTopic('customer has zero Angi leads syncing') === false, 'zer
 assert(isAccountingTopic('netsuitething not syncing') === false, 'netsuite word boundary: netsuitething must not match');
 assert(isAccountingTopic('quickbooksreader tool installed') === false, 'quickbooks word boundary: quickbooksreader must not match');
 
-// ── 2. Claude Response Parsing ───────────────────────────────────────────────
 console.log('\n🔹 Claude Response Parsing');
 
 const sampleJson = {
@@ -379,9 +380,6 @@ const stepLine = longSummary.split('\n').find(l => l.includes('Long step'));
 assert(stepLine !== undefined, 'long detail step line present');
 assert(stepLine !== undefined && stepLine.length < 400, 'long step detail is truncated');
 
-// Accounting topic returns empty string
-assert(summarizeResultForHistory({ is_accounting_topic: true }) === '', 'accounting topic returns empty string');
-
 // No customer_email (low confidence suppression)
 const noEmailResult = {
   customer_message: 'Hey Lee, checking this now.',
@@ -432,9 +430,6 @@ const clarifyNullConf = { clarifying_question: 'Any question?', confidence: null
 const clarifyNullSummary = summarizeResultForHistory(clarifyNullConf);
 assert(!clarifyNullSummary.includes('Confidence:'), 'null confidence suppresses confidence/sources line');
 
-// ── 3. Block Kit Builders ────────────────────────────────────────────────────
-console.log('\n🔹 Block Kit Builders');
-
 // ── Slack mrkdwn safety ──────────────────────────────────────────────────────
 console.log('\n🔹 Slack mrkdwn safety');
 
@@ -444,6 +439,9 @@ assert(safeSlackLink('https://slack.com/archives/C123/p456', 'Slack') === 'Slack
 assert(safeSlackLink('https://evil.test/x', 'Bad <label>') === 'Bad &lt;label&gt;', 'safeSlackLink rejects unknown hosts');
 assert(safeSlackLink('http://help.servicetitan.com/article', 'KB') === 'KB', 'safeSlackLink rejects non-HTTPS allowlisted hosts');
 assert(safeSlackLink('not a url', 'Broken <label>') === 'Broken &lt;label&gt;', 'safeSlackLink rejects invalid URLs');
+const dangerousClarify = buildFollowUpBlocks(`Which one? <!channel> <@U123> ${DANGEROUS_TEXT}`).find(b => b.type === 'section').text.text;
+assert(dangerousClarify === `Which one? &lt;!channel&gt; &lt;@U123&gt; ${DANGEROUS_ESCAPED}`, 'buildFollowUpBlocks escapes model-written clarifying question');
+assert(buildFollowUpBlocks('x'.repeat(5000)).find(b => b.type === 'section').text.text.length <= 2900, 'buildFollowUpBlocks clamps an over-long clarifying question');
 
 // ── Source sensitivity policy ────────────────────────────────────────────────
 console.log('\n🔹 Source sensitivity policy');
@@ -461,6 +459,8 @@ assert(sensitiveKb.sensitive === true, 'KB refs with sensitive titles stay sensi
 const spoofedKb = classifySourceRef({ url: 'https://evil.test/help.servicetitan.com/private', title: 'Customer incident runbook' });
 assert(spoofedKb.sensitive === true, 'substring-spoofed KB URL does not bypass sensitivity checks');
 assert(sourcePolicy.filterRefsForRole === undefined, 'source-policy exports no filterRefsForRole');
+
+console.log('\n🔹 Legacy answer card');
 
 const dangerousResponseBlocks = buildResponseBlocks({
   issue_title: 'Safe title',
@@ -765,6 +765,7 @@ assert(kbSensitiveText.includes('🔍 Sources'), 'sensitive KB refs still expose
 const redirectBlocks = buildAccountingRedirectBlocks('How do I set up QuickBooks?');
 assert(redirectBlocks.length === 2, 'Redirect has 2 blocks');
 assert(redirectBlocks[0].text.text.includes('#ask-partner-enabled-accounting-integrations'), 'Redirect mentions correct channel');
+assert(redirectBlocks[0].text.text.includes('accounting integration'), 'Redirect response generated');
 
 // Thinking blocks
 const thinkingBlocks = buildThinkingBlocks('Zapier not working');
@@ -869,7 +870,6 @@ assert(dmActions.elements.at(-1).text.text === '💬 New chat', 'New chat button
 const nonDmActions = responseBlocks.find(b => b.type === 'actions');
 assert(!nonDmActions.elements.some(e => e.action_id === 'new_chat'), 'isDm: false (default) has no new_chat button');
 
-// ── 3a. Intent-driven card ───────────────────────────────────────────────────
 console.log('\n🔹 Intent-driven card');
 
 const STEP_LINE = /^(🔵|🟠|🟢|🔴|⚪) /u;
@@ -1082,7 +1082,6 @@ for (const intent of ['how-to', 'troubleshooting']) {
   assert(!cardActionIds(card).includes('view_full_steps_modal'), `${intent} honest handoff: no Full steps button`);
 }
 
-// ── 3b. Welcome Card & Session Card ──────────────────────────────────────────
 console.log('\n🔹 Welcome Card & Session Card');
 
 const welcomeBlocks = buildWelcomeCard();
@@ -1102,7 +1101,6 @@ const sessionActions = sessionBlocks.find(b => b.type === 'actions');
 assert(sessionActions.elements[0].action_id === 'start_chat_thread', 'session card button action_id is start_chat_thread');
 assert(sessionActions.elements[0].text.text === '💬 Ask an integration question', 'session card button text correct');
 
-// ── 4. Cache ─────────────────────────────────────────────────────────────────
 console.log('\n🔹 Cache');
 
 // Cache miss
@@ -1136,27 +1134,6 @@ setCached('normalise delete', sampleJson);
 deleteCache('  NORMALISE   DELETE  ');
 assert(getCached('normalise delete') === null, 'deleteCache normalises key');
 
-// ── 5. Accounting + Non-Accounting Response Flow Simulation ──────────────────
-console.log('\n🔹 End-to-End Flow Simulation');
-
-// Simulate: agent asks about QuickBooks → should get redirect
-const accountingQuery = 'Customer asking about QuickBooks sync failing with GL accounts';
-assert(isAccountingTopic(accountingQuery) === true, 'Accounting query detected → redirect path');
-const accountingBlocks = buildAccountingRedirectBlocks(accountingQuery);
-assert(accountingBlocks[0].text.text.includes('accounting integration'), 'Redirect response generated');
-
-// Simulate: agent asks about Zapier → should get full response
-const zapierQuery = 'Customer says Zapier integration shows no API access on their tenant';
-assert(isAccountingTopic(zapierQuery) === false, 'Zapier query NOT flagged as accounting');
-
-// Simulate Claude returning a response
-const mockClaudeOutput = JSON.stringify(sampleJson);
-const parsedResponse = parseClaudeResponse(mockClaudeOutput);
-assert(parsedResponse.is_accounting_topic === false, 'Claude confirms not accounting');
-const finalBlocks = buildResponseBlocks(parsedResponse);
-assert(finalBlocks.length <= 50, 'Final response within Slack block limit');
-
-// ── 6. Edge Cases ────────────────────────────────────────────────────────────
 console.log('\n🔹 Edge Cases');
 
 // Empty steps
@@ -1188,19 +1165,41 @@ const wrongBtn = actionsBlock?.elements?.find(e => e.action_id === 'wrong_answer
 assert(wrongBtn !== undefined, 'wrong_answer_modal button exists even with long values');
 assert(wrongBtn?.value?.length <= 2000, `wrong_answer_modal value within 2000 chars (got ${wrongBtn?.value?.length})`);
 
-// ── 7. Feedback Module ───────────────────────────────────────────────────────
-console.log('\n🔹 Feedback Module');
+const wrongAnswerValueFor = (query, extra = {}) => buildResponseBlocks({ ...sampleJson, ...extra, _originalQuery: query })
+  .find(b => b.type === 'actions').elements.find(e => e.action_id === 'wrong_answer_modal').value;
+for (const [label, query] of [['Cyrillic', 'ж'.repeat(400)], ['emoji', '🔥'.repeat(400)], ['odd-offset emoji', `a${'🔥'.repeat(400)}`]]) {
+  const value = wrongAnswerValueFor(query, { issue_title: 'Т'.repeat(100), integration_type: 'И'.repeat(50) });
+  let parsed = null;
+  try { parsed = JSON.parse(value); } catch {}
+  assert(value.length < 2000, `wrong_answer_modal value < 2000 for a 400-char ${label} query (got ${value.length})`);
+  assert(parsed !== null && query.startsWith(decodeURIComponent(parsed.query)), `wrong_answer_modal ${label} query decodes to a prefix of the original`);
+}
+const shortWrongQuery = 'Zapier sync failed for tenant 123';
+assert(wrongAnswerValueFor(shortWrongQuery) === JSON.stringify({
+  query: encodeURIComponent(shortWrongQuery),
+  issueTitle: encodeURIComponent(sampleJson.issue_title.slice(0, 100)),
+  integrationType: encodeURIComponent(sampleJson.integration_type.slice(0, 50)),
+}), 'wrong_answer_modal value for a short ASCII query is unchanged');
+const wellFormedWrongQuery = 'Zapier 🔥 ошибка 漢字';
+assert(wrongAnswerValueFor(wellFormedWrongQuery) === JSON.stringify({
+  query: encodeURIComponent(wellFormedWrongQuery),
+  issueTitle: encodeURIComponent(sampleJson.issue_title.slice(0, 100)),
+  integrationType: encodeURIComponent(sampleJson.integration_type.slice(0, 50)),
+}), 'wrong_answer_modal value for a well-formed non-ASCII query is unchanged');
+const loneSurrogateQuery = 'Zapier \uD83D sync \uDE00 failed';
+let loneSurrogateValue = null;
+try { loneSurrogateValue = wrongAnswerValueFor(loneSurrogateQuery, { issue_title: 'Bad \uD800 title', integration_type: 'Z\uDC00' }); } catch {}
+let loneSurrogateParsed = null;
+try { loneSurrogateParsed = JSON.parse(loneSurrogateValue); } catch {}
+assert(loneSurrogateParsed !== null && loneSurrogateValue.length < 2000, 'a lone high and low surrogate in the middle of the query still builds the card with a valid Wrong Answer value');
+assert(loneSurrogateParsed !== null && decodeURIComponent(loneSurrogateParsed.query) === 'Zapier � sync � failed', 'lone surrogates in the Wrong Answer value become the replacement character');
 
-// Test: getRelevantFeedback returns an array (empty when no feedback on disk)
-const emptyFeedback = await getRelevantFeedback('zapier api access not working');
-assert(Array.isArray(emptyFeedback), 'getRelevantFeedback returns array');
+console.log('\n🔹 Feedback Module');
 
 // Test: query with only short words (≤3 chars) — all words filtered, returns empty
 const shortWordFeedback = await getRelevantFeedback('it is ok');
-assert(Array.isArray(shortWordFeedback), 'Short-word query returns array');
 assert(shortWordFeedback.length === 0, 'Short-word query matches nothing (all words ≤3 chars filtered)');
 
-// ── 8. Conversation History ───────────────────────────────────────────────────
 console.log('\n🔹 Conversation History');
 
 // Miss — no history yet
@@ -1241,22 +1240,17 @@ assert(hCap.length === 20, `Max 20 messages enforced (got ${hCap?.length})`);
 pruneConversations();
 assert(getHistory('ts-001') !== null, 'pruneConversations keeps fresh entries');
 
-// ── 9. Case-owner contract (no role detection) ────────────────────────────────
 console.log('\n🔹 Case-owner contract');
 
-assert(sourcePolicy.filterRefsForRole === undefined, 'source-policy has no filterRefsForRole');
 const requestCtx = withRequestContext(
   { issue_title: 'Zapier', confidence: 'high' },
-  { query: 'q', threadTs: 'T1', channelId: 'C1' },
+  { query: 'q' },
 );
 assert(requestCtx._showSpecialistValue === undefined, 'withRequestContext does not set _showSpecialistValue');
 assert(requestCtx._originalQuery === 'q', 'withRequestContext still sets _originalQuery');
 
 // ── Feedback Moderation ───────────────────────────────────────────────────
 console.log('\n🔹 Feedback Moderation');
-
-const testDataDir = await mkdtemp(join(tmpdir(), 'intbot-test-data-'));
-_setFeedbackStorageForTest({ dir: testDataDir });
 
 // saveFeedback should write to pending, NOT active
 const testRecord = await saveFeedback({
@@ -1314,8 +1308,6 @@ const activeNoDup = await getAllFeedback();
 const matchCount = activeNoDup.filter(e => e.id === testRecord.id).length;
 assert(matchCount === 1, 'Double-approve does not duplicate entry in active queue');
 
-assert(typeof approveFeedback === 'function', 'approveFeedback is a function');
-assert(typeof rejectFeedback === 'function', 'rejectFeedback is a function');
 
 process.env.FEEDBACK_REVIEW_CHANNEL_ID = 'C_REVIEW';
 let postedFeedbackReviewBlocks = null;
@@ -1470,7 +1462,6 @@ const failedSaveDm = feedbackSubmissionCalls.find(([kind, payload]) => kind === 
 assert(failedSaveDm?.[1]?.text?.includes("couldn't save your feedback"), 'feedback submission helper DMs controlled save failure message');
 assert(feedbackSubmissionCalls.filter(([kind]) => kind === 'chat.postMessage').length === 1, 'feedback submission helper skips success confirmation when save fails');
 
-// ── 10. Help Blocks ───────────────────────────────────────────────────────────
 console.log('\n🔹 Help Blocks');
 
 const helpBlocks = buildHelpBlocks();
@@ -1483,22 +1474,6 @@ assert(helpBlocks.some(b => b.text?.text?.includes('accounting')), 'help blocks 
 assert(helpBlocks.some(b => b.type === 'context'), 'help blocks have context footer');
 assert(helpBlocks.every(b => b.type === 'header' || b.type === 'section' || b.type === 'context'), 'help blocks contain only valid block types');
 
-const helpDetailBlocks = buildHelpDetailBlocks();
-assert(Array.isArray(helpDetailBlocks), 'buildHelpDetailBlocks returns array');
-assert(helpDetailBlocks.length > 0, 'buildHelpDetailBlocks returns non-empty array');
-assert(helpDetailBlocks[0].type === 'header', 'buildHelpDetailBlocks first block is header');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('confidence')), 'detail blocks explain confidence levels');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('Wrong Answer')), 'detail blocks explain feedback');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('diagnosis')), 'detail blocks mention diagnosis');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('linked sources')), 'detail blocks describe linked sources');
-assert(!helpDetailBlocks.some(b => b.text?.text?.toLowerCase().includes('draft')), 'detail blocks do not describe a customer draft');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('chat reply')), 'detail blocks say a follow-up is a chat reply');
-assert(!helpDetailBlocks.some(b => b.text?.text?.includes('Specialist Detail')), 'detail blocks do not mention Specialist Detail');
-assert(!helpDetailBlocks.some(b => b.text?.text?.includes('Specialists only')), 'detail blocks do not mention Specialists only');
-assert(helpDetailBlocks.some(b => b.text?.text?.includes('Thread continuation')), 'detail blocks explain thread mode');
-assert(helpDetailBlocks.some(b => b.type === 'context'), 'detail blocks have context footer');
-
-// ── 11. Sources Modal ─────────────────────────────────────────────────────────
 console.log('\n🔹 Sources Modal');
 
 // Modal with all three source types
@@ -1562,7 +1537,6 @@ assert(!unsafeSourcesText.includes('<https://evil.test'), 'unsafe source URL is 
 assert(unsafeSourcesText.includes('&lt;@U123&gt;'), 'unsafe source title is escaped');
 assert(unsafeSourcesText.includes('&lt;#C123&gt;'), 'unsafe source channel is escaped');
 
-// ── 12. Sources Button in buildResponseBlocks ─────────────────────────────────
 console.log('\n🔹 Sources Button');
 
 // Sources button appears when refs are present
@@ -1621,12 +1595,7 @@ assert(parsedValue.atlassian_refs.length >= 1 && parsedValue.atlassian_refs.leng
 assert(parsedValue.kb_refs.length >= 1 && parsedValue.kb_refs.length <= 3, 'kb_refs capped to 1–3 entries in button value');
 assert(manySourcesBtn.value.length <= 2000, 'Button value within Slack 2000-char limit');
 
-// ── 13. KB Search ─────────────────────────────────────────────────────────────
 console.log('\n🔹 KB Search');
-
-// Exported function exists and is async
-assert(typeof searchKnowledgeBase === 'function', 'searchKnowledgeBase is a function');
-assert(searchKnowledgeBase.constructor.name === 'AsyncFunction', 'searchKnowledgeBase is async');
 
 // Returns null when ANTHROPIC_API_KEY is not set (will not be set in CI)
 const _savedKbApiKey = process.env.ANTHROPIC_API_KEY;
@@ -1635,7 +1604,6 @@ const kbResult = await searchKnowledgeBase('zapier api access not working');
 assert(kbResult === null, 'searchKnowledgeBase returns null when env vars not set');
 if (_savedKbApiKey) process.env.ANTHROPIC_API_KEY = _savedKbApiKey;
 
-// ── 14. Knowledge Writer ─────────────────────────────────────────────────────
 console.log('\n🔹 Knowledge Writer');
 
 const TEST_KB = join(testDataDir, '__test-knowledge.md');
@@ -1674,9 +1642,32 @@ const kb5 = await readFile(TEST_KB, 'utf-8');
 assert(kb5.includes('## Angi'), 'appendKbArticle creates new section for unknown integration');
 assert(kb5.includes('## Zapier'), 'appendKbArticle preserves existing sections');
 
+const NEAR_KB = join(testDataDir, '__test-knowledge-near.md');
+await writeFile(NEAR_KB, '# KB\n\n## Custom API Integration (Developer Portal)\n\n- [auto, 2026-01-01] Shared title: Old step.\n\n## Zapier\n\n- [auto, 2026-01-01] Sync failures after migration: Re-run sync.\n', 'utf-8');
+assert(await hasIssueTitle('Custom API Integration', 'Shared title', NEAR_KB) === false, 'hasIssueTitle does not match a near-miss section header');
+assert(await hasIssueTitle('Zapier', 'Sync', NEAR_KB) === false, 'hasIssueTitle compares whole titles, not substrings');
+assert(await hasIssueTitle('Zapier', 'Sync failures after migration', NEAR_KB) === true, 'hasIssueTitle finds the exact title in the exact section');
+assert(await appendBotResponse('Custom API Integration', 'Shared title', ['New step'], [], NEAR_KB) === true, 'appendBotResponse writes when only a near-miss section has the title');
+const nearKb = await readFile(NEAR_KB, 'utf-8');
+assert(/^## Custom API Integration$/m.test(nearKb), 'near-miss integration name gets its own exact section');
+assert(nearKb.indexOf('New step') > nearKb.indexOf('\n## Custom API Integration\n'), 'near-miss entry lands under its own section');
+assert(!nearKb.slice(0, nearKb.indexOf('\n## Zapier')).includes('New step'), 'near-miss entry is not written into the (Developer Portal) section');
+assert(await appendBotResponse('Custom API Integration', 'Shared title', ['Again'], [], NEAR_KB) === false, 'appendBotResponse dedupes inside the exact section');
+await appendBotResponse('Zapier\n## Evil Integration', 'Title\n## Evil', ['Step one\n## Evil step', '## Evil step two'], ['Slack #ask-integrations\n## Evil ref'], NEAR_KB);
+await appendKbArticle('## Evil KB', 'https://help.servicetitan.com/evil\n## Evil url', '## Evil title\n## Evil', 'Snippet\n## Evil snippet', NEAR_KB);
+const evilKb = await readFile(NEAR_KB, 'utf-8');
+const evilHeaders = evilKb.split('\n').filter(l => l.startsWith('#'));
+assert(JSON.stringify(evilHeaders) === JSON.stringify(['# KB', '## Custom API Integration (Developer Portal)', '## Zapier', '## Custom API Integration', '## Zapier ## Evil Integration', '## Evil KB']), `model text cannot forge a section header in knowledge.md (got ${JSON.stringify(evilHeaders)})`);
+assert(evilKb.includes('- [kb, ') && evilKb.includes('] Evil title ## Evil — https://help.servicetitan.com/evil ## Evil url — Snippet ## Evil snippet'), 'kb fields keep their text on one line with the leading # run stripped');
+const DEFAULT_KB_TEST = join(testDataDir, '__test-knowledge-default.md');
+await writeFile(DEFAULT_KB_TEST, '## Zapier\n\n- [kb, 2026-01-01] Default title — https://help.servicetitan.com/default-kb — x\n', 'utf-8');
+_setKnowledgeWriterDefaultFileForTest(DEFAULT_KB_TEST);
+assert(await hasKbUrl('https://help.servicetitan.com/default-kb') === true, 'hasKbUrl defaults to the test-overridable knowledge file');
+assert(await hasIssueTitle('Zapier', 'Default title') === true, 'hasIssueTitle defaults to the test-overridable knowledge file');
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
+
 try { await writeFile(TEST_KB, '', 'utf-8'); } catch { /* ok */ }
 
-// ── 15. Nominations ──────────────────────────────────────────────────────────
 console.log('\n🔹 Nominations');
 
 const nomRecord = {
@@ -1766,7 +1757,7 @@ _setKnowledgeWriterFailureForTest(false);
 assert(nominationRejected, 'approveNomination rejects when knowledge write fails');
 const stillPending = await approveNomination(failingNomination.id, nomFailClient, 'Reviewer');
 assert(stillPending?.id === failingNomination.id, 'nomination remains pending after failed knowledge write');
-_setKnowledgeWriterDefaultFileForTest(null);
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 await rm(nomFailFile, { force: true });
 await rm(nomFailKb, { force: true });
 
@@ -1788,7 +1779,7 @@ assert(duplicateApproved?.id === duplicateNomination.id, 'approveNomination succ
 _setStoreForTest(nomDupFile);
 const duplicateGoneAfter = await approveNomination(duplicateNomination.id, nomDupClient, 'Reviewer');
 assert(duplicateGoneAfter === null, 'duplicate nomination approval clears pending state');
-_setKnowledgeWriterDefaultFileForTest(null);
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 await rm(nomDupFile, { force: true });
 await rm(nomDupKb, { force: true });
 
@@ -1804,12 +1795,6 @@ assert([...getModeratorIds(modEnv)].join(',') === 'U1,U2,U3', 'moderator IDs par
 assert(isAuthorizedModerator('U2', modEnv) === true, 'configured moderator is authorized');
 assert(isAuthorizedModerator('U4', modEnv) === false, 'unlisted user is not authorized');
 assert(isAuthorizedModerator('U1', {}) === false, 'missing moderator list fails closed');
-
-let unauthorizedThrown = false;
-try { requireAuthorizedModerator('U4', modEnv); } catch (err) {
-  unauthorizedThrown = err.code === 'not_authorized' && err.userId === 'U4';
-}
-assert(unauthorizedThrown, 'requireAuthorizedModerator throws tagged authorization error');
 
 const denialCalls = [];
 await sendUnauthorizedResponse({
@@ -2036,13 +2021,12 @@ await rejectNomination(nominationForReject.id, nominationEscapeClient, DANGEROUS
 const rejectedNominationJson = JSON.stringify(nominationUpdateCalls.at(-1));
 assert(!rejectedNominationJson.includes(DANGEROUS_TEXT), 'rejectNomination review update escapes dangerous reviewer and nomination text');
 assert(rejectedNominationJson.includes(DANGEROUS_ESCAPED), 'rejectNomination keeps escaped dangerous text visible');
-_setKnowledgeWriterDefaultFileForTest(null);
+_setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
 await rm(nominationEscapeFile, { force: true });
 await rm(nominationEscapeKb, { force: true });
 _setStoreForTest(join(testDataDir, 'nominations-pending.json'));
 delete process.env.FEEDBACK_REVIEW_CHANNEL_ID;
 
-// ── 17. buildFollowUpBlocks — label param ─────────────────────────────────────
 console.log('\n🔹 buildFollowUpBlocks — label param');
 
 const followUpDefault = buildFollowUpBlocks('Some text');
@@ -2054,130 +2038,6 @@ const followUpLabeledCtx = followUpLabeled.find(b => b.type === 'context');
 assert(followUpLabeledCtx.elements[0].text === '_Diagnosing…_', 'buildFollowUpBlocks: custom label rendered');
 assert(followUpLabeled.find(b => b.type === 'section').text.text === 'Diagnosing text', 'buildFollowUpBlocks: text unchanged with label');
 
-// ── 18. buildChatResolutionBlocks ─────────────────────────────────────────────
-console.log('\n🔹 buildChatResolutionBlocks');
-
-const resolvedData = {
-  state: 'resolved',
-  title: 'Stale Zapier Auth Token',
-  diagnosis: 'Enabling API access invalidates existing tokens — re-auth required.',
-  steps: [
-    { tag: 'action', text: 'Disconnect Zapier in account settings.' },
-    { tag: 'action', text: 'Re-authenticate from scratch.' },
-    { tag: 'verify', text: 'Confirm sync resumes.' },
-  ],
-  escalate: false,
-  escalation_path: null,
-  suggested_channel_post: null,
-  refs: [
-    { source: 'confluence', title: 'Zapier Setup Guide' },
-    { source: 'slack', title: 'Zapier token issue thread' },
-  ],
-};
-
-const chatResBlocks = buildChatResolutionBlocks(resolvedData);
-assert(Array.isArray(chatResBlocks), 'buildChatResolutionBlocks returns array');
-assert(chatResBlocks.length > 0, 'buildChatResolutionBlocks returns non-empty array');
-
-// Badge
-const resBadge = chatResBlocks[0];
-assert(resBadge.type === 'context', 'first block is context (badge)');
-assert(resBadge.elements[0].text.includes('Root cause found'), 'resolved badge: Root cause found');
-assert(!resBadge.elements[0].text.includes('Needs escalation'), 'resolved badge: no escalation text');
-
-// Title + diagnosis
-const resTitleBlock = chatResBlocks[1];
-assert(resTitleBlock.type === 'section', 'second block is section');
-assert(resTitleBlock.text.text.includes('Stale Zapier Auth Token'), 'title block has title');
-assert(resTitleBlock.text.text.includes('Enabling API access invalidates'), 'title block has diagnosis');
-
-// Steps
-const resStepBlocks = chatResBlocks.filter(b => b.type === 'section' && b.text?.text?.includes('`action`'));
-assert(resStepBlocks.length === 2, 'buildChatResolutionBlocks renders 2 action steps');
-const verifyStep = chatResBlocks.find(b => b.type === 'section' && b.text?.text?.includes('`verify`'));
-assert(verifyStep !== undefined, 'buildChatResolutionBlocks renders verify step');
-
-// Source chips
-const resChipBlock = chatResBlocks.find(b => b.type === 'context' && b.elements[0].text?.includes('Verified:'));
-assert(resChipBlock !== undefined, 'buildChatResolutionBlocks renders source chips');
-assert(resChipBlock.elements[0].text.includes('Confluence'), 'source chips include Confluence');
-assert(resChipBlock.elements[0].text.includes('Slack'), 'source chips include Slack');
-
-// Actions
-const resActions = chatResBlocks.find(b => b.type === 'actions');
-assert(resActions !== undefined, 'buildChatResolutionBlocks has actions block');
-const resWrongBtn = resActions.elements.find(e => e.action_id === 'wrong_answer_modal');
-assert(resWrongBtn !== undefined, 'buildChatResolutionBlocks has wrong_answer_modal button');
-const resNewChatBtn = resActions.elements.find(e => e.action_id === 'new_chat');
-assert(resNewChatBtn !== undefined, 'buildChatResolutionBlocks has new_chat button');
-const resChannelPostBtn = resActions.elements.find(e => e.action_id === 'copy_channel_post');
-assert(resChannelPostBtn === undefined, 'no copy_channel_post button when escalate: false');
-
-// Escalation state
-const escalationData = {
-  state: 'resolved',
-  title: 'Enterprise Tier Required',
-  diagnosis: 'This tenant requires backend config only available to Specialists.',
-  steps: [
-    { tag: 'action', text: 'Collect error details from customer.' },
-    { tag: 'escalate', text: 'Escalate via Live Assist → Integrations Specialist.' },
-  ],
-  escalate: true,
-  escalation_path: 'Live Assist → Integrations Specialist',
-  suggested_channel_post: 'Customer has Enterprise tier issue — escalating now.',
-  refs: [{ source: 'kb', title: 'Enterprise Tier Config' }],
-};
-
-const escBlocks = buildChatResolutionBlocks(escalationData);
-const escBadge = escBlocks[0];
-assert(escBadge.elements[0].text.includes('Needs escalation'), 'escalation badge: Needs escalation');
-
-const escPathBlock = escBlocks.find(b => b.type === 'context' && b.elements[0].text?.includes('Escalation path:'));
-assert(escPathBlock !== undefined, 'escalation path context block rendered');
-assert(escPathBlock.elements[0].text.includes('Live Assist → Integrations Specialist'), 'escalation path text correct');
-
-const escActions = escBlocks.find(b => b.type === 'actions');
-const escChannelPostBtn = escActions.elements.find(e => e.action_id === 'copy_channel_post');
-assert(escChannelPostBtn !== undefined, 'copy_channel_post button present when escalate: true');
-assert(escChannelPostBtn.value === 'Customer has Enterprise tier issue — escalating now.', 'copy_channel_post value is suggested_channel_post');
-const escNewChatBtn = escActions.elements.find(e => e.action_id === 'new_chat');
-assert(escNewChatBtn !== undefined, 'new_chat button still present in escalation state');
-
-// No chips when refs is empty
-const noRefsData = { ...resolvedData, refs: [] };
-const noRefsChatBlocks = buildChatResolutionBlocks(noRefsData);
-const noRefsChip = noRefsChatBlocks.find(b => b.type === 'context' && b.elements[0].text?.includes('Verified:'));
-assert(noRefsChip === undefined, 'no source chips when refs is empty');
-
-const dangerousChatBlocks = buildChatResolutionBlocks({
-  title: DANGEROUS_TEXT,
-  diagnosis: DANGEROUS_TEXT,
-  steps: [{ tag: DANGEROUS_TEXT, text: DANGEROUS_TEXT }],
-  escalate: true,
-  escalation_path: DANGEROUS_TEXT,
-  suggested_channel_post: 'Escalate this.',
-  refs: [{ source: 'kb', title: 'KB ref' }],
-});
-const dangerousChatJson = JSON.stringify(dangerousChatBlocks);
-assert(!dangerousChatJson.includes(DANGEROUS_TEXT), 'chat resolution blocks escape dangerous mrkdwn fields');
-assert(dangerousChatJson.includes(DANGEROUS_ESCAPED), 'chat resolution blocks keep escaped dangerous text visible');
-
-// ── 19. buildChannelPostModal ─────────────────────────────────────────────────
-console.log('\n🔹 buildChannelPostModal');
-
-const cpModal = buildChannelPostModal('Anyone seen Zapier failing after enabling API access? Need a hand here.');
-assert(cpModal.type === 'modal', 'buildChannelPostModal returns modal');
-assert(cpModal.title.text === '📋 Channel post', 'modal title is 📋 Channel post');
-assert(!('submit' in cpModal), 'buildChannelPostModal has no submit button (view-only)');
-assert(cpModal.close.text === 'Close', 'modal has Close button');
-const cpSection = cpModal.blocks.find(b => b.type === 'section');
-assert(cpSection !== undefined, 'modal has section block');
-assert(cpSection.text.text === 'Anyone seen Zapier failing after enabling API access? Need a hand here.', 'modal section contains the provided text');
-const cpContext = cpModal.blocks.find(b => b.type === 'context');
-assert(cpContext !== undefined, 'modal has context block with instructions');
-assert(cpContext.elements[0].text.includes('Select all and copy'), 'instructions say to select and copy');
-
-// ── 20. buildResponseBlocks — diagnosis + chips + channel post button ──────────
 console.log('\n🔹 buildResponseBlocks — new fields');
 
 // Research summary present when diagnosis is set
@@ -2433,7 +2293,7 @@ globalThis.fetch = async (url) => {
   return new Response('{}', { status: 500 });
 };
 const _savedAnthropicKey = process.env.ANTHROPIC_API_KEY;
-process.env.ANTHROPIC_API_KEY = 'sk-ant-test';
+process.env.ANTHROPIC_API_KEY = 'test-gateway-token';
 process.env.ATLASSIAN_EMAIL = 'a@b.c';
 process.env.ATLASSIAN_API_TOKEN = 't';
 process.env.SLACK_USER_TOKEN = 'xoxp-real';
@@ -2639,6 +2499,15 @@ delete process.env.ATLASSIAN_BASE_URL;
 delete process.env.ATLASSIAN_CLOUD_ID;
 clearAtlassianCloudId();
 
+const atlassianWarnRun = spawnSync(process.execPath, ['--input-type=module', '-e', `
+  const { searchConfluence, searchJira } = await import(${JSON.stringify(new URL('./src/claude/atlassian-search.js', import.meta.url).href)});
+  await searchJira('x');
+  await searchConfluence('x');
+`], { cwd: tmpdir(), env: { PATH: process.env.PATH, DOTENV_CONFIG_PATH: join(tmpdir(), 'intbot-test-no-such-dir', '.env') }, encoding: 'utf8' });
+const atlassianWarnings = atlassianWarnRun.stderr.split('\n').filter(line => line.includes('[atlassian]'));
+assert(atlassianWarnings.length === 1, 'the Atlassian missing-credentials warning is logged once for both products');
+assert(atlassianWarnings[0]?.includes('Atlassian credentials missing: ATLASSIAN_EMAIL or the Confluence/Jira API token. The affected search is off.'), 'the Atlassian missing-credentials warning does not name only one product');
+
 // ── answerer (resolver + reply) ───────────────────────────────────────────────
 console.log('\n🔹 answerer');
 
@@ -2666,7 +2535,7 @@ globalThis.fetch = async (url, opts) => {
       id: 'msg_test',
       type: 'message',
       role: 'assistant',
-      model: 'claude-sonnet-4-6',
+      model: 'integrationsbot-internal/chat-model',
       content: [{ type: 'text', text: JSON.stringify(RESOLVER_MOCK) }],
       stop_reason: 'end_turn',
       usage: { input_tokens: 100, output_tokens: 100 },
@@ -2925,7 +2794,7 @@ assert(stripped._cleanedQuestion === undefined, 'stripTransient drops _cleanedQu
 assert(stripped.issue_title === 'Zapier broke', 'stripTransient keeps real fields');
 assert(bakedResult._originalQuery === 'original asker query', 'stripTransient does not mutate the input');
 
-const ownerView = withRequestContext(bakedResult, { query: 'new query', threadTs: 'T_NEW', channelId: 'C_NEW' });
+const ownerView = withRequestContext(bakedResult, { query: 'new query' });
 assert(ownerView._originalQuery === 'new query', 'withRequestContext sets _originalQuery to current query');
 assert(ownerView._showSpecialistValue === undefined, 'withRequestContext does not set _showSpecialistValue');
 
@@ -2960,14 +2829,6 @@ const overflowResult = {
 const overflowBlocks = buildResponseBlocks(overflowResult);
 assertWithinSlackLimits(overflowBlocks, 'buildResponseBlocks');
 assert(overflowBlocks.some(b => b.type === 'header'), 'overflow response still produces a header');
-
-const overflowChat = buildChatResolutionBlocks({
-  title: HUGE,
-  diagnosis: HUGE,
-  steps: [{ tag: 'action', text: HUGE }],
-  refs: [],
-});
-assertWithinSlackLimits(overflowChat, 'buildChatResolutionBlocks');
 
 const overflowModal = buildSourcesModal({
   diagnosis: HUGE,
@@ -3098,17 +2959,28 @@ const listed = await listPostableChannels({
 assert(listedUrls[0].includes('conversations.list'), 'channels are listed from the workspace, not only channels the bot has joined');
 assert(listed.length === 1 && listed[0].name === 'ask-pricebook' && listed[0].purpose === 'Pricebook questions', 'a later page failure keeps the channels already found');
 
-const handoffText = buildHandoffMessage({
-  channel: '#ask-pricebook',
-  title: 'Pricebook sync',
-  diagnosis: 'Items are missing',
-  steps: [{ num: 1, title: 'Check the mapping', detail: 'Open pricebook' }],
-  reason: 'Pricebook team owns this',
-  sourceRef: 'From <#C123>',
-});
-assert(handoffText.includes('#ask-pricebook'), 'handoff message names the destination');
-assert(handoffText.includes('Check the mapping'), 'handoff message includes the steps');
-assert(handoffText.includes('From <#C123>'), 'handoff message points back at the source');
+const savedUserToken = process.env.SLACK_USER_TOKEN;
+const savedBotToken = process.env.SLACK_BOT_TOKEN;
+async function channelListToken(userToken, botToken) {
+  if (userToken === undefined) delete process.env.SLACK_USER_TOKEN; else process.env.SLACK_USER_TOKEN = userToken;
+  if (botToken === undefined) delete process.env.SLACK_BOT_TOKEN; else process.env.SLACK_BOT_TOKEN = botToken;
+  let auth = null;
+  const channels = await listPostableChannels({
+    fetchImpl: async (_url, init) => {
+      auth = init.headers.Authorization;
+      return new Response(JSON.stringify({ ok: true, channels: [{ id: 'C1', name: 'ask-pricebook' }] }));
+    },
+  });
+  return { auth, channels };
+}
+const placeholderUser = await channelListToken('xoxp-replace-me', 'xoxb-real-bot');
+assert(placeholderUser.auth === 'Bearer xoxb-real-bot' && placeholderUser.channels.length === 1, 'the placeholder user token falls back to the bot token for the channel list');
+const realUser = await channelListToken('xoxp-real-user', 'xoxb-real-bot');
+assert(realUser.auth === 'Bearer xoxp-real-user', 'a real user token is used for the channel list');
+const noTokens = await channelListToken('xoxp-replace-me', 'xoxb-replace-me');
+assert(noTokens.auth === null && noTokens.channels.length === 0, 'with no usable token the channel list is empty and Slack is not called');
+if (savedUserToken === undefined) delete process.env.SLACK_USER_TOKEN; else process.env.SLACK_USER_TOKEN = savedUserToken;
+if (savedBotToken === undefined) delete process.env.SLACK_BOT_TOKEN; else process.env.SLACK_BOT_TOKEN = savedBotToken;
 
 // ── pipeline orchestrator ─────────────────────────────────────────────────────
 console.log('\n🔹 pipeline');
@@ -3314,6 +3186,17 @@ globalThis.fetch = passThroughFetch;
 const firstAskResult = await runPipeline({ rawQuery: 'vague', allowClarify: true });
 assert(firstAskResult.clarifying_question === 'Which integration?', 'allowClarify:true (initial turn) still asks exactly one clarifying question');
 assert(stepCounter === 1, 'clarify shortcut still short-circuits before search when allowed');
+
+for (const [label, clarify] of [['null', 'null'], ['blank', '"   "'], ['number', '42'], ['object', '{"q":1}'], ['array', '["Which integration?"]']]) {
+  stepCounter = 0;
+  sequenceResponses.length = 0;
+  sequenceResponses.push(
+    anthropicMock(`{"cleaned_question":"vague","intent":"unclear","entities":{"integration":null,"error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":null},"question_confidence":"low","clarifying_question":${clarify},"search_plan":null}`),
+  );
+  globalThis.fetch = passThroughFetch;
+  const missingAsk = await runPipeline({ rawQuery: 'vague', allowClarify: true });
+  assert(missingAsk.clarifying_question === 'Could you add a bit more detail about which integration this is and what you are seeing?', `low confidence with ${label === 'array' || label === 'object' ? 'an' : 'a'} ${label} clarifying_question asks a generic question`);
+}
 
 // Test F: clarifying-only resolver on capped follow-up → coerce to escalate-style best effort
 stepCounter = 0;
@@ -3546,8 +3429,8 @@ if (oldDraftBot === undefined) delete process.env.SLACK_BOT_TOKEN;
 else process.env.SLACK_BOT_TOKEN = oldDraftBot;
 
 // — auto-answer docs/config expectations —
-const readmeText = await readFile('README.md', 'utf-8');
-const envExampleText = await readFile('.env.example', 'utf-8');
+const readmeText = await readFile(new URL('./README.md', import.meta.url), 'utf-8');
+const envExampleText = await readFile(new URL('./.env.example', import.meta.url), 'utf-8');
 assert(readmeText.includes('message.channels'), 'README documents message.channels for auto-answer');
 assert(readmeText.includes('channels:read'), 'README documents channels:read for auto-answer');
 assert(readmeText.includes('channels:history'), 'README documents channels:history for auto-answer');
@@ -5468,6 +5351,120 @@ else process.env.QUALITY_NOMINATION_POLICY_ENABLED = oldQualityNominationPolicyE
 await rm(recorderTempDir, { recursive: true, force: true });
 await rm(mentionShadowDir, { recursive: true, force: true });
 
+const fallbackApiKey = process.env.ANTHROPIC_API_KEY;
+process.env.ANTHROPIC_API_KEY = 'test';
+const fallbackFetch = globalThis.fetch;
+let fallbackStep = 0;
+const fallbackResponses = [
+  anthropicMock('{"cleaned_question":"zapier webhook paused","intent":"troubleshooting","entities":{"integration":"Zapier","error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":"webhook paused"},"question_confidence":"high","clarifying_question":null,"search_plan":{"sources":[{"name":"slack","priority":"high","query":"zapier webhook paused"}],"rationale":"r"}}'),
+  anthropicMock('{"sufficient":true,"rationale":"good","refined_plan":null}'),
+  anthropicMock('{"issue_title":"Webhook <!channel> paused","integration_type":"Zapier <@U123>","confidence":"high","diagnosis":"The webhook is paused.","steps":[{"num":1,"title":"Resume the webhook","detail":"Resume the Zapier webhook.","tag":"backend"}],"involvement":{"needed":false,"who":null,"reason":null,"channel":null},"slack_refs":[],"atlassian_refs":[],"kb_refs":[],"sources_used":["slack"]}'),
+];
+globalThis.fetch = async (url, opts) => {
+  const u = typeof url === 'string' ? url : url.toString();
+  if (u.includes('truefoundry.cloud')) {
+    if (isHelpCenterSearch(opts)) return emptyHelpCenterResponse();
+    return fallbackResponses[fallbackStep++];
+  }
+  return new Response(JSON.stringify({ results: [], items: [], issues: [], messages: { matches: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+};
+const fallbackUpdates = [];
+await handleQuery({
+  rawText: '<@UBOT> Zapier webhook paused for the tenant',
+  channelId: 'C123',
+  threadTs: '1700000009.000',
+  userId: 'U123',
+  client: {
+    chat: {
+      postMessage: async (payload) => ({ ts: payload.thread_ts ?? '1700000009.111' }),
+      update: async (payload) => {
+        fallbackUpdates.push(payload);
+        return payload;
+      },
+    },
+  },
+});
+const firstAnswerFallback = fallbackUpdates.at(-1)?.text;
+assert(firstAnswerFallback === 'Troubleshooting: Webhook &lt;!channel&gt; paused (Zapier &lt;@U123&gt;)', 'first-answer fallback text escapes model-written title and type');
+globalThis.fetch = fallbackFetch;
+if (fallbackApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+else process.env.ANTHROPIC_API_KEY = fallbackApiKey;
+
+const hostileApiKey = process.env.ANTHROPIC_API_KEY;
+process.env.ANTHROPIC_API_KEY = 'test';
+const hostileFetch = globalThis.fetch;
+const hostileResponses = [];
+globalThis.fetch = async (url, opts) => {
+  const u = typeof url === 'string' ? url : url.toString();
+  if (u.includes('truefoundry.cloud')) {
+    if (isHelpCenterSearch(opts)) return emptyHelpCenterResponse();
+    return hostileResponses.shift();
+  }
+  return new Response(JSON.stringify({ results: [], items: [], issues: [], messages: { matches: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+};
+function hostileClient(updates, posts) {
+  return {
+    chat: {
+      postMessage: async (payload) => {
+        posts.push(payload);
+        return { ts: `${payload.thread_ts ?? 'hostile'}.thinking` };
+      },
+      update: async (payload) => {
+        updates.push(payload);
+        return payload;
+      },
+    },
+  };
+}
+
+hostileResponses.push(
+  anthropicMock('{"cleaned_question":"vague","intent":"unclear","entities":{"integration":null,"error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":null},"question_confidence":"low","clarifying_question":"Which one? <!channel> <@U1>","search_plan":null}'),
+);
+const clarifyUpdates = [];
+await handleQuery({
+  rawText: '<@UBOT> something about the hostile clarify thing',
+  channelId: 'C123',
+  threadTs: 'hostile-clarify-thread',
+  userId: 'U-hostile-clarify',
+  client: hostileClient(clarifyUpdates, []),
+});
+assert(clarifyUpdates.at(-1)?.text === 'Which one? &lt;!channel&gt; &lt;@U1&gt;', 'clarifying-question fallback text escapes the model-written question');
+
+appendToHistory('hostile-follow-up-thread', [
+  { role: 'user', content: 'Zapier tenant toggle' },
+  { role: 'assistant', content: 'The channel tenant toggle is still off.' },
+]);
+hostileResponses.push(
+  anthropicMock('{"cleaned_question":"is the toggle still off","intent":"troubleshooting","entities":{"integration":"Zapier","error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":"toggle"},"question_confidence":"high","clarifying_question":null,"search_plan":{"sources":[{"name":"slack","priority":"high","query":"zapier toggle"}],"rationale":"r"}}'),
+  anthropicMock('{"sufficient":true,"rationale":"good","refined_plan":null}'),
+  anthropicMock('{"issue_title":"Zapier toggle","integration_type":"Zapier","confidence":"medium","diagnosis":"The <!channel> tenant toggle is still off.","steps":[{"num":1,"title":"Recheck the toggle","detail":"Confirm the tenant toggle is on.","tag":"verify"}],"involvement":{"needed":false,"who":null,"reason":null,"channel":null},"slack_refs":[],"atlassian_refs":[],"kb_refs":[],"sources_used":["slack"]}'),
+);
+const hostileFollowUpUpdates = [];
+await handleQuery({
+  rawText: '<@UBOT> Is the toggle still off?',
+  channelId: 'C123',
+  threadTs: 'hostile-follow-up-thread',
+  userId: 'U-hostile-follow',
+  client: hostileClient(hostileFollowUpUpdates, []),
+});
+assert(hostileFollowUpUpdates.at(-1)?.text === 'The &lt;!channel&gt; tenant toggle is still off.', 'follow-up thread fallback text escapes the model-written diagnosis');
+
+setCached('hostile cache hit query', { ...sampleJson, issue_title: 'Hook <!channel> down' });
+const cacheHitPosts = [];
+await handleQuery({
+  rawText: '<@UBOT> hostile cache hit query',
+  channelId: 'C123',
+  threadTs: 'hostile-cache-thread',
+  userId: 'U-hostile-cache',
+  client: hostileClient([], cacheHitPosts),
+});
+assert(cacheHitPosts.at(-1)?.text === 'Troubleshooting steps for: Hook &lt;!channel&gt; down', 'cache-hit fallback text escapes the cached title');
+deleteCache('hostile cache hit query');
+assert(hostileResponses.length === 0, 'the hostile fallback tests used every queued model reply');
+globalThis.fetch = hostileFetch;
+if (hostileApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+else process.env.ANTHROPIC_API_KEY = hostileApiKey;
+
 appendToHistory('follow-up-messaging', [
   { role: 'user', content: 'Zapier API access is off' },
   { role: 'assistant', content: 'Enable API access for the tenant.' },
@@ -6035,6 +6032,7 @@ assert(hostileJson.includes('A&amp;B &lt;@U123&gt;'), 'modals keep the escaped m
 assert(!hostileJson.includes('CPRIV'), 'full steps modal does not link a private Slack ref');
 
 // ── card store ───────────────────────────────────────────────────────────────
+console.log('\n🔹 Card store');
 const storeView = { issue_title: 'Stored card', _originalQuery: 'the asker question' };
 const storeId = rememberCard(storeView);
 assert(/^[0-9a-f]{12}$/.test(storeId), 'card store: rememberCard returns a 12 lowercase hex id');
@@ -6102,6 +6100,7 @@ for (const intent of ['how-to', 'troubleshooting']) {
 forgetCard(roundTripId);
 
 // ── step numbers are escaped on every card and modal ────────────────────────
+console.log('\n🔹 Step number escaping');
 const hostileNumSteps = [
   { num: '<!channel>', title: 'Ping everyone', detail: 'Open the admin portal. Then save.', tag: 'action' },
   { num: undefined, title: 'No number', detail: 'Confirm the change. Then tell the customer.', tag: 'verify' },
