@@ -1,35 +1,28 @@
 # IntegrationsBot — ServiceTitan Integrations Support
 
-Internal Slack bot for ServiceTitan integrations support people who own the case. Given a customer issue, the bot runs a fixed pipeline — Intake → Research → Resolver → (optional) Reply — searching Slack history, Confluence, Jira, and the ServiceTitan KB, then returns a structured response: a research summary with linked sources, step-by-step troubleshooting, and involvement guidance when another team is needed.
+Internal Slack bot for ServiceTitan integrations support people who own the case. Someone mentions `@IntegrationsBot` in a channel or sends it a DM, and the bot answers in that same thread: it searches Confluence (the Internal Product Documentation space), Jira, public Slack channels, and the ServiceTitan help center, then posts a card with what is going on, the steps to take, and, when another team should take the case, the channel to take it to and a draft to paste there. Accounting integrations (QuickBooks, Sage Intacct, NetSuite, Xero, and similar) get a keyword redirect to `#ask-partner-enabled-accounting-integrations`.
 
 ---
 
-## How It Works
+## How it works
 
-1. An agent mentions `@IntegrationsBot <question>` in a channel, or DMs the bot directly
-2. The bot posts a "searching…" placeholder immediately
-3. The always-on pipeline runs (60s hard cap):
-   - **Intake (Interpreter)** — understands the question and builds a search plan
-   - **Research** — every question searches Confluence, Jira, Slack, and the help center in parallel; an evaluator may refine the plan once. Confluence is the Internal Product Documentation space only. Each hit is opened and the answer reads the page. Pages and tickets that come back stay on the card.
-   - **Resolver** — produces diagnosis, steps, and involvement
-   - **Reply** — adds a paste-ready `customer_message` only when Intake set `entities.customer_mentioned`
-4. The placeholder is replaced with a structured Block Kit response. The layout follows what Intake decided the question is:
-   - **How-to and setup questions** — **Start here**: the best guide link from the pages and articles the research found, then at most 5 one-line steps
-   - **Policy and troubleshooting questions** — **Answer**: the research cut to at most 3 sentences (the sentence that cites a source is always kept), then at most 3 one-line steps
-   - **Anything unclear** — the full card: **Research** (the diagnosis, then a short sentence naming the pages, tickets, and public channels that shaped it) and **What to do** with every step
-   - **Where it belongs** — when another team should take it, the card names that channel, or a few channels it could go to. The short cards keep the draft to paste (the diagnosis, the steps, and the customer message when there is one) behind the 📝 Draft button, and the full card shows it inline. When nothing matched, the card says "No direct match found." and the draft is the question. The bot does not post into those channels. A person posts the draft.
-   - **Buttons** — 📋 Full steps opens the research and every step (on a guide card whenever there is research; on an answer card only when something was cut). 📝 Draft opens the draft to paste. 🔍 Sources stores every link; locked channels are not shown. 👎 Wrong Answer. 💬 New chat in DMs. Full steps and Draft read a separate in-memory card store: one id per rendered card, kept for 24 hours (`CARD_TTL_MS`), at most 300 cards, cleared by a bot restart, and independent of the answer cache and `CACHE_MIN_MS`; after that, or after a bot restart, they open "Answer expired" and ask the person to ask again.
-   - **Follow-ups** — a follow-up in the same thread is a chat reply: the summary, then the sources that shaped that reply, and no new card
+One pipeline per question, capped at 60 seconds for the whole run (`src/claude/pipeline.js`):
 
-Anyone can ask. The answer is the same for every role. There is no CSA vs Specialist mode split and no legacy single-call rollback path.
+1. **Intake** — understands the question, decides what kind of question it is, and plans the searches. On a first message it may ask one clarifying question instead of answering.
+2. **Research** — searches Confluence, Jira, Slack, and the help center in parallel. An evaluator may refine the search once.
+3. **Resolver** — writes the diagnosis, the steps, a confidence, and whether another team is needed.
+4. **Handoff channel** — only when another team is needed: picks one channel, or up to three suggestions, from the workspace channel list.
+5. **Reply** — only when the question mentions a customer: adds a paste-ready customer message.
 
-Accounting integration topics (QuickBooks, Sage Intacct, NetSuite, Xero, etc.) are a keyword check and redirect to `#ask-partner-enabled-accounting-integrations`.
+The card layout follows the kind of question: a guide link and up to 5 short steps for how-to and setup questions, a short answer and up to 3 steps for policy and troubleshooting questions, and the full research with every step otherwise. Buttons: 📋 Full steps, 📝 Draft, 🔍 Sources, 👎 Wrong Answer, and 💬 New chat in DMs. The bot never posts into the handoff channel; a person pastes the draft. A message later in the same thread gets a short chat reply, not a new card.
 
-Wrong-answer feedback and knowledge.md nominations stay human-approved (Steward).
+Full behaviour reference (limits, caches, data files, feedback and knowledge flows): [docs/functionality-overview.md](docs/functionality-overview.md).
 
 ---
 
 ## Quick Start
+
+Requires Node.js 20.3 or newer.
 
 ### 1. Clone and install
 
@@ -46,198 +39,186 @@ cp .env.example .env
 # Edit .env with your tokens
 ```
 
-See [Environment Variables](#environment-variables) below for details on each variable.
+See [Environment variables](#environment-variables) for every variable.
 
-### 3. Create a Slack App
+### 3. Create the Slack app
 
-Go to [api.slack.com/apps](https://api.slack.com/apps) and create a new app.
+See [Slack app setup](#slack-app-setup).
 
-**Required OAuth scopes (Bot Token):**
-- `app_mentions:read` — receive mention events
-- `channels:history` — read channel messages
-- `chat:write` — post messages
-- `im:history` — receive DMs
-- `im:read` — read DM channels
-- `im:write` — open DM channels
+### 4. Run
 
-**Required Event Subscriptions:**
-- `app_mention` — bot is mentioned in a channel
-- `message.im` — direct message to the bot
+```bash
+# Development (restarts on file changes)
+npm run dev
 
-**Additional setup for auto-answer channel watcher:**
+# Normal run
+npm start
+```
+
+Run from the repository root: the bot reads and writes its data files under `./data/`.
+
+---
+
+## Slack app setup
+
+Create an app at [api.slack.com/apps](https://api.slack.com/apps), set the scopes and events below, then install it to the workspace.
+
+### Bot token scopes (`SLACK_BOT_TOKEN`, `xoxb-...`)
+
+| Scope | Why |
+|---|---|
+| `app_mentions:read` | Receive `@IntegrationsBot` mentions |
+| `chat:write` | Post and update answers, review cards, DMs, and the welcome card |
+| `im:history` | Receive direct messages |
+| `im:write` | Open the DM for the welcome card |
+| `users:read` | Show the reviewer's display name after Approve or Reject (without it the bot falls back to the Slack user name or id) |
+| `channels:read`, `groups:read` | Only when `SLACK_USER_TOKEN` is not set: the handoff channel list then uses the bot token |
+
+**Additional setup for the auto-answer channel watcher:**
 - Bot scopes: `channels:read`, `channels:history`, `chat:write`
 - Event subscription: `message.channels`
 - `AUTO_ANSWER_SOURCE_CHANNEL` and `AUTO_ANSWER_TARGET_CHANNEL` must be Slack channel IDs, not names
 - The bot must be a member of both channels
 - Auto-answer remains off unless `AUTO_ANSWER_ENABLED=true`
 
-**For Socket Mode** (recommended for development):
-- Enable Socket Mode in your app settings
-- Generate an App-Level Token with `connections:write` scope
-- Set `SLACK_APP_TOKEN` in `.env`
+### User token scopes (`SLACK_USER_TOKEN`, `xoxp-...`)
 
-**For HTTP Mode** (production):
-- Set a public Request URL: `https://your-domain.com/slack/events`
-- Leave `SLACK_APP_TOKEN` blank
+| Scope | Why |
+|---|---|
+| `search:read` | Slack history search (Web API `search.messages`) |
+| `channels:read`, `groups:read` | The handoff channel list (`conversations.list`, public and private channels) |
 
-### 4. Run
+Without a user token the bot still runs, but Slack history search is off. Only messages from channels Slack marks public are used in answers. The handoff channel list includes the private channels the token can see; whether that should stay is an open decision.
 
-```bash
-# Development (auto-restarts on file changes)
-npm run dev
+### Events, interactivity, and App Home
 
-# Production
-npm start
-```
+- **Event Subscriptions → bot events:** `app_mention`, `message.im`, `app_home_opened` (posts the welcome card the first time someone opens the bot), and `message.channels` only for auto-answer.
+- **Interactivity & Shortcuts:** turn it on. Every button and modal (Wrong Answer, Sources, Full steps, Draft, Approve and Reject, New chat) arrives as an interaction.
+- **App Home:** enable the Messages tab and allow users to send messages from it, so people can DM the bot.
+
+### Socket Mode or HTTP
+
+- **Socket Mode** (no public URL; how the bot runs today): enable Socket Mode, create an App-Level Token with the `connections:write` scope, and set `SLACK_APP_TOKEN`.
+- **HTTP mode:** leave `SLACK_APP_TOKEN` unset. Use `https://<your-host>/slack/events` as the Request URL for both Event Subscriptions and Interactivity. The port is `PORT` (default 3000).
+
+`SLACK_SIGNING_SECRET` is required in both modes; the bot refuses to start without it.
 
 ---
 
-## Environment Variables
+## Environment variables
 
-| Variable | Required | Description |
+`.env.example` has the same list with comments. Required variables are checked at startup.
+
+| Variable | Default | What it does |
 |---|---|---|
-| `SLACK_BOT_TOKEN` | ✅ | Bot token (`xoxb-...`) from OAuth & Permissions |
-| `SLACK_SIGNING_SECRET` | ✅ | From Basic Information |
-| `ANTHROPIC_API_KEY` | ✅ | AI Gateway token, sent as `x-api-key` |
-| `SLACK_APP_TOKEN` | Socket Mode only | App-level token (`xapp-...`) |
-| `ATLASSIAN_EMAIL` | Recommended | Atlassian account email paired with the API tokens |
-| `ATLASSIAN_CONFLUENCE_API_TOKEN` | Recommended | Scoped Confluence token. The search this bot calls needs `search:confluence`, or `read:content-details:confluence` when the picker has no classic scopes. A value starting with `ATATT` is called at `api.atlassian.com`. |
-| `ATLASSIAN_JIRA_API_TOKEN` | Recommended | Scoped Jira token. Enhanced issue search needs `read:issue-details:jira`, `read:field.default-value:jira`, `read:field.option:jira`, `read:field:jira`, and `read:group:jira`. If the picker only offers classic scopes, use `read:jira-work`. |
-| `ATLASSIAN_API_TOKEN` | Fallback | Used for an app only when that app's own token is unset. |
-| `ATLASSIAN_BASE_URL` | Optional | Atlassian site URL (default: `https://servicetitan.atlassian.net`). Page and issue links use this site. |
-| `ATLASSIAN_CLOUD_ID` | Optional | Site cloud id. When unset, a scoped token looks it up from the site. |
-| `SLACK_USER_TOKEN` | Recommended | User token (`xoxp-...`) for Slack MCP history search |
-| `AUTO_ANSWER_ENABLED` | Optional | Set to `true` to enable the channel-watcher that auto-drafts answers for new posts in `AUTO_ANSWER_SOURCE_CHANNEL`. Default off. |
-| `AUTO_ANSWER_SOURCE_CHANNEL` | If auto-answer enabled | Channel ID the bot watches (e.g. `C0123ABCD`). Bot must be a member. |
-| `AUTO_ANSWER_TARGET_CHANNEL` | If auto-answer enabled | Channel ID where drafts are posted. Typically a private channel only you are in. |
-| `FEEDBACK_REVIEW_CHANNEL_ID` | Optional | Channel ID for feedback and nomination review cards (canonical name). Bot must be a member of this channel. |
-| `MODERATOR_USER_IDS` | Required for review actions | Comma-separated Slack user IDs allowed to approve/reject feedback and knowledge nominations. If unset, review actions fail closed. |
-| `FEEDBACK_CHANNEL`, `FEEDBACK_CHANNEL_ID` | Optional | Legacy aliases for `FEEDBACK_REVIEW_CHANNEL_ID` — honored for backwards compatibility. |
-| `INTBOT_GATEWAY_URL` | Optional | Gateway origin (default: `https://servicetitanint.truefoundry.cloud/api/llm`). Calls go to `{base}/v1/messages`. `ANTHROPIC_BASE_URL` is ignored, so a shell's ambient value cannot send the gateway token elsewhere. |
-| `INTBOT_MODEL` | Optional | Resolver and Reply model alias (default: `integrationsbot-internal/chat-model`, sonnet-5-5). Intake, evaluator, handoff choice, and KB search use `integrationsbot-internal/chat-model-fast` (haiku-5-5). The gateway rejects raw model names with a 403. `ANTHROPIC_MODEL` is ignored. |
-| `CLAUDE_TIMEOUT_MS` | Optional | Per-call API timeout in ms (default: `90000`). The pipeline itself hard-caps at 60s. |
-| `CACHE_TTL_MS` | Optional | Response (answer) cache TTL in ms (default: `3600000` = 1 hour). Does not affect the card store. |
-| `CARD_TTL_MS` | Optional | How long the Full steps and Draft buttons keep working, in ms (default: `86400000` = 24 hours). The card store holds one entry per rendered card, at most 300, in memory (a restart clears it), independent of the answer cache and `CACHE_MIN_MS`. |
-| `RATE_LIMIT_MAX` | Optional | Max requests per user per window (default: `5`) |
-| `RATE_LIMIT_WINDOW_MS` | Optional | Rate limit window in ms (default: `60000` = 1 min) |
-| `PORT` | Optional | HTTP port when not using Socket Mode (default: `3000`) |
-| `LOG_LEVEL` | Optional | `info` or `debug` |
+| `SLACK_BOT_TOKEN` | required | Bot token (`xoxb-...`) from OAuth & Permissions |
+| `SLACK_SIGNING_SECRET` | required | From Basic Information. Required even in Socket Mode |
+| `ANTHROPIC_API_KEY` | required | AI Gateway virtual-account token, sent as `x-api-key` |
+| `SLACK_APP_TOKEN` | unset | App-level token (`xapp-...`). Set → Socket Mode; unset → HTTP mode |
+| `PORT` | `3000` | HTTP port in HTTP mode |
+| `SLACK_USER_TOKEN` | unset | User token (`xoxp-...`) for Slack search (`search.messages`) and the handoff channel list. The placeholder `xoxp-replace-me` counts as unset |
+| `ATLASSIAN_EMAIL` | unset | Atlassian account email paired with the API tokens |
+| `ATLASSIAN_CONFLUENCE_API_TOKEN` | unset | Confluence token. The search needs `search:confluence` (or `read:content-details:confluence` when the picker has no classic scopes). The bot also reads each found page's body (`GET rest/api/content/{id}?expand=body.storage`), so the token must also be allowed to read page content (confirm the scope name in the Atlassian token UI). If that read is refused, the answer silently falls back to the 300-character search excerpt |
+| `ATLASSIAN_JIRA_API_TOKEN` | unset | Jira token. Issue search needs `read:issue-details:jira`, `read:field.default-value:jira`, `read:field.option:jira`, `read:field:jira`, and `read:group:jira`; with classic scopes only, `read:jira-work` |
+| `ATLASSIAN_API_TOKEN` | unset | Fallback, used for an app only when that app's own token is unset |
+| `ATLASSIAN_BASE_URL` | `https://servicetitan.atlassian.net` | Atlassian site. Links render as links only for `servicetitan.atlassian.net`; another site's links show as plain text |
+| `ATLASSIAN_CLOUD_ID` | looked up | Site cloud id. A token starting with `ATATT` is treated as scoped and called through `api.atlassian.com`, which needs the cloud id; when unset it is looked up from the site |
+| `INTBOT_GATEWAY_URL` | `https://servicetitanint.truefoundry.cloud/api/llm` | Gateway origin; calls go to `{origin}/v1/messages`. Ambient `ANTHROPIC_BASE_URL` is ignored |
+| `INTBOT_MODEL` | `integrationsbot-internal/chat-model` | Resolver and Reply model alias. Intake, the evaluator, the handoff choice, and help-center search always use `integrationsbot-internal/chat-model-fast`. The gateway accepts only these aliases (a raw model name gets a 403). Ambient `ANTHROPIC_MODEL` is ignored |
+| `CLAUDE_TIMEOUT_MS` | `90000` | Per-call timeout for the Resolver and Reply only. The whole pipeline has a fixed 60 s cap, so values above 60000 have no effect. The other model calls have a fixed 15 s timeout |
+| `CACHE_TTL_MS` | `3600000` (1 h) | Answer cache lifetime |
+| `CACHE_MIN_MS` | `30000` | Answers that finished in under this many ms are not cached |
+| `CARD_TTL_MS` | `86400000` (24 h) | How long Full steps and Draft keep working. Separate in-memory card store, at most 300 cards, cleared by a restart |
+| `KNOWLEDGE_MIN_MS` | `30000` | Answers that finished in under this many ms are not nominated for the knowledge base. It does not gate the `[kb]` auto-save |
+| `CONVERSATION_TTL_MS` | `14400000` (4 h) | How long a thread's history is kept for follow-ups |
+| `RATE_LIMIT_MAX` | `5` | Questions per user per window |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window |
+| `LOG_LEVEL` | `info` | `debug` turns on Bolt debug logs and logs the start of each raw model reply |
+| `FEEDBACK_REVIEW_CHANNEL_ID` | unset | Channel ID for Wrong Answer review cards and knowledge nomination cards. The bot must be a member. Unset → no review cards and no nominations |
+| `FEEDBACK_CHANNEL`, `FEEDBACK_CHANNEL_ID` | unset | Legacy aliases for `FEEDBACK_REVIEW_CHANNEL_ID` |
+| `MODERATOR_USER_IDS` | unset | Comma-separated Slack user IDs allowed to Approve or Reject. Unset → every Approve and Reject click is refused |
+| `AUTO_ANSWER_ENABLED` | `false` | `true` turns on the auto-answer channel watcher |
+| `AUTO_ANSWER_SOURCE_CHANNEL` | unset | Channel ID the watcher reads |
+| `AUTO_ANSWER_TARGET_CHANNEL` | unset | Channel ID where the watcher posts drafts |
+| `QUALITY_LAYER_ENABLED` | `false` | `true` turns on the quality shadow layer (metadata only; answers do not change) |
+| `QUALITY_LAYER_SHADOW_MODE` | `true` | `false` stops the shadow layer from recording |
+| `QUALITY_NOMINATION_POLICY_ENABLED` | `false` | `true` adds the shadow claim-level nomination summary; also needs `QUALITY_LAYER_SHADOW_MODE=true` written out |
+| `QUALITY_SHADOW_MAX_RECORDS` | `2000` | Shadow log retention: records |
+| `QUALITY_SHADOW_MAX_AGE_DAYS` | `14` | Shadow log retention: age |
+| `QUALITY_SHADOW_MAX_BYTES` | `5242880` | Shadow log retention: size |
+| `WATCH_WINDOW` | `50` | Read by `scripts/watch-pipeline.js` only: how many recent runs it summarises |
 
 ---
 
-## Project Structure
-
-```
-src/
-├── index.js                     # Bolt app startup, all action/view handlers
-├── handlers/
-│   ├── mention.js               # @mention handler + shared handleQuery()
-│   └── dm.js                    # Direct message handler
-├── claude/
-│   ├── answer-schema.js         # Shared Resolver / Reply field contract
-│   ├── pipeline.js              # Intake → Research → Resolver → Reply orchestrator (60s cap)
-│   ├── interpreter.js           # Intake — question understanding + search plan
-│   ├── search-executor.js       # Research — runs each source in parallel
-│   ├── evaluator.js             # Research — sufficient? refine plan once if not
-│   ├── answerer.js              # Exports runResolver and runReply
-│   ├── prompts.js               # Shared parsers (parseClaudeResponse, summarizeResultForHistory)
-│   ├── prompts/                 # Per-stage prompts (interpreter, evaluator, resolver, reply)
-│   ├── kb-search.js             # KB lookup via Anthropic web_search (help.servicetitan.com)
-│   └── atlassian-search.js      # Confluence + Jira REST search
-├── slack/
-│   ├── answer-layout.js         # Answer card layout by intent (guide pick, sentence and step trimming)
-│   ├── blocks.js                # Block Kit builders (response, modals, error, progress)
-│   ├── cache.js                 # In-memory LRU response cache with TTL
-│   ├── card-modals.js           # Full steps and Draft modal views from the card store
-│   ├── card-store.js            # In-memory store, one id per rendered card (24 h, 300 max)
-│   ├── conversation.js          # Per-thread history store for follow-up mode
-│   ├── feedback.js              # Wrong Answer feedback queue + moderation
-│   ├── knowledge.js             # knowledge.md loader with 5-min cache
-│   ├── knowledge-writer.js      # knowledge.md append with deduplication
-│   ├── modal.js                 # Channel-post modal builder
-│   ├── nominations.js           # Bot-response nomination system
-│   └── search-client.js         # Slack search.messages helper (uses SLACK_USER_TOKEN)
-└── utils/
-    ├── accounting-filter.js     # Keyword-based accounting topic detection
-    └── rate-limiter.js          # Per-user rate limiter
-scripts/
-├── run-interpreter-fixtures.js  # Pre-flight gate — 10 golden interpreter fixtures
-├── run-evaluator-fixtures.js    # Pre-flight gate — evaluator fixtures
-├── run-answerer-fixtures.js     # Pre-flight gate — answerer fixtures
-├── smoke-kb-search.js           # Live KB search smoke (Anthropic web_search)
-├── smoke-atlassian.js           # Live Atlassian REST smoke
-├── test-mcp.js                  # Slack MCP connectivity diagnostic
-└── watch-pipeline.js            # Tail pipeline logs in real time
-```
-
----
-
-## Response Structure
-
-Resolver returns a structured JSON object. Reply adds `customer_message` only when Intake marked a customer as mentioned:
-
-```json
-{
-  "issue_title": "Zapier API Access Not Enabled",
-  "integration_type": "Zapier",
-  "confidence": "high",
-  "diagnosis": "Zapier cannot authenticate because API access was never enabled on this tenant.",
-  "steps": [
-    {
-      "num": 1,
-      "title": "Enable Zapier API access on the tenant",
-      "detail": "In the ST Admin portal, locate the tenant and enable Zapier API access under the Integrations tab.",
-      "tag": "backend"
-    },
-    {
-      "num": 2,
-      "title": "Verify the connection",
-      "detail": "Ask the customer to re-authenticate in Zapier and confirm the trigger fires.",
-      "tag": "verify"
-    }
-  ],
-  "involvement": {
-    "needed": false,
-    "who": null,
-    "reason": "Case owner can enable API access and verify.",
-    "channel": null
-  },
-  "slack_refs": [
-    { "url": "https://servicetitan.slack.com/archives/...", "channel": "#ask-integrations", "title": "Zapier API access enable steps" }
-  ],
-  "atlassian_refs": [
-    { "type": "confluence", "url": "https://...", "title": "Zapier Integration Setup Guide" }
-  ],
-  "kb_refs": [
-    { "url": "https://help.servicetitan.com/...", "title": "Connecting Zapier to ServiceTitan", "snippet": "API access must be enabled before Zapier can authenticate." }
-  ],
-  "sources_used": ["slack", "confluence", "kb"],
-  "customer_message": "Hey [Name], I can see the issue — Zapier API access hasn't been enabled for your tenant yet. Getting that sorted now."
-}
-```
-
-When `involvement.needed` is true, `who` is one of `engineering`, `partner`, or `leads`. `channel` is the one listed workspace channel for this issue, or null. `suggestions` holds up to 3 listed channels when no single channel owns it. Channel names are not stored in the bot. The card shows them and a draft to paste. The bot does not post the handoff.
-
----
-
-## Deployment
-
-### Fly.io
+## Run the tests
 
 ```bash
-fly launch
-fly secrets set SLACK_BOT_TOKEN=xoxb-... SLACK_SIGNING_SECRET=... ANTHROPIC_API_KEY=tfy_va_...  # AI Gateway virtual-account token, not a personal tfy_pat_... token
-fly deploy
+npm test        # same as: node test.js
 ```
 
-### Local development with Socket Mode
+Plain `assert`, no framework. Zero failures before any pull request. The suite is hermetic: `test/setup-env.js` runs first, removes ambient overrides (`INTBOT_*`, `QUALITY_*`, `AUTO_ANSWER_*`, Slack and Atlassian tokens, timeouts, and so on) and points dotenv at a file that does not exist, so your `.env` is never read. Tests that write feedback, nomination, knowledge, or quality files point them at temp files, never at `data/`.
 
-Socket Mode doesn't need a public URL — ideal for local dev:
+To run it exactly as a fresh checkout would (no `.env`, no `data/`):
 
 ```bash
-# Set SLACK_APP_TOKEN in .env, then:
-npm run dev
+rm -rf "$TMPDIR/clean"; mkdir -p "$TMPDIR/clean" && rsync -a --exclude node_modules --exclude .env --exclude .git --exclude data ./ "$TMPDIR/clean"/ && ln -sfn "$PWD/node_modules" "$TMPDIR/clean/node_modules" && (cd "$TMPDIR/clean" && node test.js | tail -4)
 ```
+
+---
+
+## CLI simulator
+
+```bash
+npm run cli     # same as: node cli.js
+```
+
+Runs the real pipeline in a terminal, without Slack. It needs `ANTHROPIC_API_KEY` and calls the gateway, Atlassian, and Slack search exactly as the bot does. Type a question to get an answer. Commands: `/wrong` flags the last answer, `/feedback` lists approved corrections, `quit` or `exit` leaves.
+
+Caution: the CLI uses the real `data/` folder.
+- `/wrong` writes a pending record into the real `data/feedback-pending.json`. The CLI posts no review card. If a review channel was set when you ran it, the bot posts that card at its next start; otherwise the record just waits in the file. `/feedback` lists approved entries only, so a fresh `/wrong` does not show up there.
+- Every answer with help-center hits appends `[kb]` lines to the real `data/knowledge.md`, as the bot does.
+
+---
+
+## Fixture runners and smoke scripts
+
+All of these make live calls and read `.env`. Run them with `node scripts/<name>.js`.
+
+| Script | What it does |
+|---|---|
+| `run-interpreter-fixtures.js` | Runs the 13 Intake fixtures in `test/fixtures/interpreter-queries.json` against the gateway |
+| `run-evaluator-fixtures.js` | Runs the 3 evaluator fixtures |
+| `run-answerer-fixtures.js` | Runs the 3 Resolver fixtures |
+| `smoke-kb-search.js` | One live help-center search (optional query argument) |
+| `smoke-atlassian.js` | Checks the Atlassian tokens and calls Confluence and Jira once |
+| `watch-pipeline.js` | Live summary of the bot's `[pipeline]` log lines: `npm start 2>&1 \| node scripts/watch-pipeline.js` |
+
+---
+
+## Hosting
+
+The bot currently runs locally in Socket Mode. The repository has no Dockerfile, `fly.toml`, or other deploy configuration. If it is hosted somewhere:
+
+- Run one process from the repository root. The answer cache, card store, thread history, and rate limits are in memory and are lost on restart.
+- Keep `data/` on persistent storage. It holds `feedback.json`, `feedback-pending.json`, `nominations-pending.json`, `knowledge.md`, and, when the quality layer is on, `quality-shadow.jsonl` and `quality-audit.jsonl`. It is git-ignored.
+- The secrets are the variables in the table above.
+- There is no health endpoint. `GET /health` is not registered: `src/index.js` asks the receiver for a `router`, and Bolt's default HTTP receiver has none, so the call does nothing; Socket Mode has no HTTP server at all.
+
+---
+
+## Project layout
+
+| Path | What it holds |
+|---|---|
+| `src/` | The bot: `index.js` (startup and button/modal handlers), `claude/` (pipeline, model calls, search), `handlers/` (mention, DM, auto-answer), `slack/` (cards, modals, stores, feedback, knowledge), `quality/` (shadow layer), `utils/` |
+| `test.js`, `test/` | Test suite, its environment setup, and the fixture files |
+| `scripts/` | Fixture runners, smoke scripts, log watcher |
+| `cli.js` | CLI simulator |
+| `docs/` | `functionality-overview.md` (behaviour reference), `APP-REFERENCE.md` (every file and feature), `superpowers/` (kept design docs) |
+| `data/` | Runtime data, git-ignored |
+| `.cursor/skills/integrationsbot/SKILL.md` | Edit contract for AI agents working on the bot |
+
+Every file with its purpose: [docs/APP-REFERENCE.md](docs/APP-REFERENCE.md).
 
 ---
 
