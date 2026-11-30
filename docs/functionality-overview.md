@@ -31,6 +31,8 @@ IntegrationsBot is an internal Slack bot for ServiceTitan integrations support p
 ### Auto-answer channel watcher (owner's personal feature, `src/handlers/auto-answer.js`)
 - Registered only when `AUTO_ANSWER_ENABLED=true` and both `AUTO_ANSWER_SOURCE_CHANNEL` and `AUTO_ANSWER_TARGET_CHANNEL` are set.
 - Reads new top-level, non-bot posts in the source channel (thread replies and edits are skipped), runs the pipeline, and posts a compact draft into the target channel. It never posts into the source thread.
+- Posts shorter than 8 characters (after trimming) are skipped (auto-answer.js:7, 34). The watcher applies no rate limit and no answer cache: every qualifying post runs the pipeline.
+- After a draft is posted, it seeds thread history for both the source post and the draft (auto-answer.js:106-111). A later @mention in either thread is therefore a follow-up: a "Replying…" chat reply, not a new card.
 - In the target channel it also posts a short notice when the pipeline fails or wants a clarifying question. Accounting topics are skipped silently.
 - At startup it checks once that the bot is a member of the source channel and logs a warning if not.
 
@@ -92,7 +94,7 @@ IntegrationsBot is an internal Slack bot for ServiceTitan integrations support p
 
 `runPipeline({ rawQuery, threadHistory, onProgress, allowClarify })`. One `AbortController` covers the whole run with a fixed 60 s cap (`HARD_CAP_MS`); when it fires, the placeholder becomes the "❌ Something went wrong" card (notification text: "This question took longer than 60 seconds. Try a more specific question.")
 
-1. **Intake** (`runInterpreter`, 15 s): cleaned question, intent, entities, search plan, and `question_confidence`. When confidence is `low` and `allowClarify` is true, the pipeline stops and returns a clarifying question; if Intake gave none, it uses a generic one ("Could you add a bit more detail about which integration this is and what you are seeing?"). On a follow-up a low-confidence question is answered best effort instead.
+1. **Intake** (`runInterpreter`, 15 s): cleaned question, intent, entities, search plan, and `question_confidence`. When confidence is `low` and `allowClarify` is true, the pipeline stops and returns a clarifying question; if Intake gave none (or not a non-empty string), it uses a generic one ("Could you add a bit more detail about which integration this is and what you are seeing?"). When Intake itself fails (both attempts fail, or the run is aborted during Intake), it returns its own fallback, so the question users see is Intake's text: "I had trouble understanding the question — can you rephrase it with the integration name and what specifically is going wrong?" (interpreter.js:17-24, 60-73). On a follow-up a low-confidence question is answered best effort instead.
 2. **Research** and the **evaluator** (15 s), as in §5.
 3. **Resolver** (`runResolver`, `CLAUDE_TIMEOUT_MS`, default 90 s, so in practice the 60 s cap): diagnosis, steps, confidence, involvement. Retried once on a transient error (5xx, abort, connection reset, unparseable reply) if the cap has not fired. Retired and non-model fields are stripped.
 4. **Capped follow-up fallback:** on a follow-up, a Resolver answer with no issue title, or with neither steps nor a diagnosis, becomes "Not enough detail to resolve" with one escalate step.
