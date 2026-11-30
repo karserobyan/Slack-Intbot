@@ -33,8 +33,6 @@ export function parseClaudeResponse(text) {
  * @returns {string}
  */
 export function summarizeResultForHistory(result) {
-  if (result.is_accounting_topic) return '';
-
   const lines = [];
 
   if (result.customer_message) {

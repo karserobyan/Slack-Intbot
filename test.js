@@ -375,9 +375,6 @@ const stepLine = longSummary.split('\n').find(l => l.includes('Long step'));
 assert(stepLine !== undefined, 'long detail step line present');
 assert(stepLine !== undefined && stepLine.length < 400, 'long step detail is truncated');
 
-// Accounting topic returns empty string
-assert(summarizeResultForHistory({ is_accounting_topic: true }) === '', 'accounting topic returns empty string');
-
 // No customer_email (low confidence suppression)
 const noEmailResult = {
   customer_message: 'Hey Lee, checking this now.',
