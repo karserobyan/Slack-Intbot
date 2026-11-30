@@ -37,7 +37,7 @@ export function stripTransient(data) {
 
 // Returns a shallow clone of a (possibly cached) result with the per-request
 // fields freshly attached for THIS thread/channel.
-export function withRequestContext(data, { query, threadTs, channelId }) {
+export function withRequestContext(data, { query }) {
   const view = stripTransient(data);
   view._originalQuery = query;
   return view;
@@ -78,7 +78,7 @@ async function deliverPipelineResult({
   const cleanedKey = pipelineResult._cleanedQuestion;
   delete pipelineResult._cleanedQuestion;
 
-  const view = withRequestContext(pipelineResult, { query, threadTs, channelId });
+  const view = withRequestContext(pipelineResult, { query });
   if (!followUp) attachCardId(view);
   const blocks = followUp ? buildThreadReplyBlocks(view) : buildResponseBlocks(view, { isDm });
   const fallbackText = followUp
@@ -266,7 +266,7 @@ export async function handleQuery({ rawText, channelId, threadTs, client, userId
     const cachedIntegration = (cached.integration_type ?? 'unknown').slice(0, 50);
     const cachedSources = (cached.sources_used ?? []).join(',') || 'none';
     console.info(`[query] cache-hit confidence=${cached.confidence ?? 'unknown'} integration=${cachedIntegration} sources=${cachedSources}`);
-    const cachedView = withRequestContext(cached, { query, threadTs, channelId });
+    const cachedView = withRequestContext(cached, { query });
     attachCardId(cachedView);
     await client.chat.postMessage({
       channel: channelId,

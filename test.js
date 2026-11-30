@@ -1240,7 +1240,7 @@ console.log('\n🔹 Case-owner contract');
 assert(sourcePolicy.filterRefsForRole === undefined, 'source-policy has no filterRefsForRole');
 const requestCtx = withRequestContext(
   { issue_title: 'Zapier', confidence: 'high' },
-  { query: 'q', threadTs: 'T1', channelId: 'C1' },
+  { query: 'q' },
 );
 assert(requestCtx._showSpecialistValue === undefined, 'withRequestContext does not set _showSpecialistValue');
 assert(requestCtx._originalQuery === 'q', 'withRequestContext still sets _originalQuery');
@@ -2774,7 +2774,7 @@ assert(stripped._cleanedQuestion === undefined, 'stripTransient drops _cleanedQu
 assert(stripped.issue_title === 'Zapier broke', 'stripTransient keeps real fields');
 assert(bakedResult._originalQuery === 'original asker query', 'stripTransient does not mutate the input');
 
-const ownerView = withRequestContext(bakedResult, { query: 'new query', threadTs: 'T_NEW', channelId: 'C_NEW' });
+const ownerView = withRequestContext(bakedResult, { query: 'new query' });
 assert(ownerView._originalQuery === 'new query', 'withRequestContext sets _originalQuery to current query');
 assert(ownerView._showSpecialistValue === undefined, 'withRequestContext does not set _showSpecialistValue');
 
