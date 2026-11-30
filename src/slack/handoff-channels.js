@@ -112,8 +112,12 @@ function usableToken(token) {
   return Boolean(token) && token !== 'xoxb-replace-me' && token !== 'xoxp-replace-me';
 }
 
+function channelListToken() {
+  return [process.env.SLACK_USER_TOKEN, process.env.SLACK_BOT_TOKEN].find(usableToken);
+}
+
 export async function listPostableChannels({
-  token = process.env.SLACK_USER_TOKEN || process.env.SLACK_BOT_TOKEN,
+  token = channelListToken(),
   fetchImpl = globalThis.fetch,
   signal,
   now = Date.now(),

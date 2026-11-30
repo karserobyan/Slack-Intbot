@@ -2936,6 +2936,29 @@ const listed = await listPostableChannels({
 assert(listedUrls[0].includes('conversations.list'), 'channels are listed from the workspace, not only channels the bot has joined');
 assert(listed.length === 1 && listed[0].name === 'ask-pricebook' && listed[0].purpose === 'Pricebook questions', 'a later page failure keeps the channels already found');
 
+const savedUserToken = process.env.SLACK_USER_TOKEN;
+const savedBotToken = process.env.SLACK_BOT_TOKEN;
+async function channelListToken(userToken, botToken) {
+  if (userToken === undefined) delete process.env.SLACK_USER_TOKEN; else process.env.SLACK_USER_TOKEN = userToken;
+  if (botToken === undefined) delete process.env.SLACK_BOT_TOKEN; else process.env.SLACK_BOT_TOKEN = botToken;
+  let auth = null;
+  const channels = await listPostableChannels({
+    fetchImpl: async (_url, init) => {
+      auth = init.headers.Authorization;
+      return new Response(JSON.stringify({ ok: true, channels: [{ id: 'C1', name: 'ask-pricebook' }] }));
+    },
+  });
+  return { auth, channels };
+}
+const placeholderUser = await channelListToken('xoxp-replace-me', 'xoxb-real-bot');
+assert(placeholderUser.auth === 'Bearer xoxb-real-bot' && placeholderUser.channels.length === 1, 'the placeholder user token falls back to the bot token for the channel list');
+const realUser = await channelListToken('xoxp-real-user', 'xoxb-real-bot');
+assert(realUser.auth === 'Bearer xoxp-real-user', 'a real user token is used for the channel list');
+const noTokens = await channelListToken('xoxp-replace-me', 'xoxb-replace-me');
+assert(noTokens.auth === null && noTokens.channels.length === 0, 'with no usable token the channel list is empty and Slack is not called');
+if (savedUserToken === undefined) delete process.env.SLACK_USER_TOKEN; else process.env.SLACK_USER_TOKEN = savedUserToken;
+if (savedBotToken === undefined) delete process.env.SLACK_BOT_TOKEN; else process.env.SLACK_BOT_TOKEN = savedBotToken;
+
 // ── pipeline orchestrator ─────────────────────────────────────────────────────
 console.log('\n🔹 pipeline');
 
