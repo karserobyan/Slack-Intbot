@@ -788,8 +788,7 @@ export function buildAutoAnswerBlocks({ originalUrl, sourceChannelId, originalUs
   const headerParts = ['🔔 New post'];
   if (sourceChannelId) headerParts.push(`in <#${sourceChannelId}>`);
   if (originalUserId) headerParts.push(`by <@${originalUserId}>`);
-  if (originalUrl) headerParts.push(`· <${originalUrl}|View original>`);
-  if (originalUrl) headerParts[headerParts.length - 1] = `· ${safeSlackLink(originalUrl, 'View original')}`;
+  if (originalUrl) headerParts.push(`· ${safeSlackLink(originalUrl, 'View original')}`);
   blocks.push({
     type: 'context',
     elements: [{ type: 'mrkdwn', text: headerParts.join(' ') }],
