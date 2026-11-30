@@ -45,6 +45,7 @@ import {
 import { tmpdir } from 'node:os';
 import { rm, mkdtemp } from 'node:fs/promises';
 import { deepEqual } from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { settleInvolvement, listPostableChannels, chooseHandoffChannel } from './src/slack/handoff-channels.js';
 import {
   appendKbArticle,
@@ -2497,6 +2498,15 @@ delete process.env.ATLASSIAN_API_TOKEN;
 delete process.env.ATLASSIAN_BASE_URL;
 delete process.env.ATLASSIAN_CLOUD_ID;
 clearAtlassianCloudId();
+
+const atlassianWarnRun = spawnSync(process.execPath, ['--input-type=module', '-e', `
+  const { searchConfluence, searchJira } = await import(${JSON.stringify(new URL('./src/claude/atlassian-search.js', import.meta.url).href)});
+  await searchJira('x');
+  await searchConfluence('x');
+`], { cwd: tmpdir(), env: { PATH: process.env.PATH, DOTENV_CONFIG_PATH: join(tmpdir(), 'intbot-test-no-such-dir', '.env') }, encoding: 'utf8' });
+const atlassianWarnings = atlassianWarnRun.stderr.split('\n').filter(line => line.includes('[atlassian]'));
+assert(atlassianWarnings.length === 1, 'the Atlassian missing-credentials warning is logged once for both products');
+assert(atlassianWarnings[0]?.includes('Atlassian credentials missing: ATLASSIAN_EMAIL or the Confluence/Jira API token. The affected search is off.'), 'the Atlassian missing-credentials warning does not name only one product');
 
 // ── answerer (resolver + reply) ───────────────────────────────────────────────
 console.log('\n🔹 answerer');
