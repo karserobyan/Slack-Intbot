@@ -10,7 +10,6 @@ import { pruneExpired, cacheStats } from './slack/cache.js';
 import { pruneConversations } from './slack/conversation.js';
 import { initFeedbackStorage, getUnpostedPending, notifyFeedbackChannel } from './slack/feedback.js';
 import { handleFeedbackSubmission } from './slack/feedback-submission.js';
-import { buildChannelPostModal } from './slack/modal.js';
 import { handleFeedbackReviewAction, handleNominationReviewAction } from './slack/review-actions.js';
 
 function decodeActionText(value) {
@@ -117,19 +116,6 @@ app.action('view_draft_modal', async ({ ack, body, client, action, logger }) => 
     });
   } catch (err) {
     logger.error('[index] Failed to open draft modal:', err.message);
-  }
-});
-
-// ── "Channel post" button — opens copy-paste modal ───────────────────────────
-app.action('copy_channel_post', async ({ ack, body, client, logger }) => {
-  await ack();
-  try {
-    await client.views.open({
-      trigger_id: body.trigger_id,
-      view: buildChannelPostModal(body.actions[0].value),
-    });
-  } catch (err) {
-    logger.error('[index] Failed to open channel post modal:', err.message);
   }
 });
 

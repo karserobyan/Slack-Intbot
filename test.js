@@ -17,7 +17,6 @@ import {
   buildHelpBlocks,
   buildHelpDetailBlocks,
   buildSourcesModal,
-  buildChatResolutionBlocks,
   buildProgressBlocks,
   buildThreadReplyBlocks,
   buildFullStepsModal,
@@ -48,7 +47,6 @@ import {
 import { tmpdir } from 'node:os';
 import { rm, mkdtemp } from 'node:fs/promises';
 import { deepEqual } from 'node:assert/strict';
-import { buildChannelPostModal } from './src/slack/modal.js';
 import { settleInvolvement, buildHandoffMessage, listPostableChannels, chooseHandoffChannel } from './src/slack/handoff-channels.js';
 import {
   appendKbArticle,
@@ -2054,129 +2052,6 @@ const followUpLabeledCtx = followUpLabeled.find(b => b.type === 'context');
 assert(followUpLabeledCtx.elements[0].text === '_Diagnosing…_', 'buildFollowUpBlocks: custom label rendered');
 assert(followUpLabeled.find(b => b.type === 'section').text.text === 'Diagnosing text', 'buildFollowUpBlocks: text unchanged with label');
 
-// ── 18. buildChatResolutionBlocks ─────────────────────────────────────────────
-console.log('\n🔹 buildChatResolutionBlocks');
-
-const resolvedData = {
-  state: 'resolved',
-  title: 'Stale Zapier Auth Token',
-  diagnosis: 'Enabling API access invalidates existing tokens — re-auth required.',
-  steps: [
-    { tag: 'action', text: 'Disconnect Zapier in account settings.' },
-    { tag: 'action', text: 'Re-authenticate from scratch.' },
-    { tag: 'verify', text: 'Confirm sync resumes.' },
-  ],
-  escalate: false,
-  escalation_path: null,
-  suggested_channel_post: null,
-  refs: [
-    { source: 'confluence', title: 'Zapier Setup Guide' },
-    { source: 'slack', title: 'Zapier token issue thread' },
-  ],
-};
-
-const chatResBlocks = buildChatResolutionBlocks(resolvedData);
-assert(Array.isArray(chatResBlocks), 'buildChatResolutionBlocks returns array');
-assert(chatResBlocks.length > 0, 'buildChatResolutionBlocks returns non-empty array');
-
-// Badge
-const resBadge = chatResBlocks[0];
-assert(resBadge.type === 'context', 'first block is context (badge)');
-assert(resBadge.elements[0].text.includes('Root cause found'), 'resolved badge: Root cause found');
-assert(!resBadge.elements[0].text.includes('Needs escalation'), 'resolved badge: no escalation text');
-
-// Title + diagnosis
-const resTitleBlock = chatResBlocks[1];
-assert(resTitleBlock.type === 'section', 'second block is section');
-assert(resTitleBlock.text.text.includes('Stale Zapier Auth Token'), 'title block has title');
-assert(resTitleBlock.text.text.includes('Enabling API access invalidates'), 'title block has diagnosis');
-
-// Steps
-const resStepBlocks = chatResBlocks.filter(b => b.type === 'section' && b.text?.text?.includes('`action`'));
-assert(resStepBlocks.length === 2, 'buildChatResolutionBlocks renders 2 action steps');
-const verifyStep = chatResBlocks.find(b => b.type === 'section' && b.text?.text?.includes('`verify`'));
-assert(verifyStep !== undefined, 'buildChatResolutionBlocks renders verify step');
-
-// Source chips
-const resChipBlock = chatResBlocks.find(b => b.type === 'context' && b.elements[0].text?.includes('Verified:'));
-assert(resChipBlock !== undefined, 'buildChatResolutionBlocks renders source chips');
-assert(resChipBlock.elements[0].text.includes('Confluence'), 'source chips include Confluence');
-assert(resChipBlock.elements[0].text.includes('Slack'), 'source chips include Slack');
-
-// Actions
-const resActions = chatResBlocks.find(b => b.type === 'actions');
-assert(resActions !== undefined, 'buildChatResolutionBlocks has actions block');
-const resWrongBtn = resActions.elements.find(e => e.action_id === 'wrong_answer_modal');
-assert(resWrongBtn !== undefined, 'buildChatResolutionBlocks has wrong_answer_modal button');
-const resNewChatBtn = resActions.elements.find(e => e.action_id === 'new_chat');
-assert(resNewChatBtn !== undefined, 'buildChatResolutionBlocks has new_chat button');
-const resChannelPostBtn = resActions.elements.find(e => e.action_id === 'copy_channel_post');
-assert(resChannelPostBtn === undefined, 'no copy_channel_post button when escalate: false');
-
-// Escalation state
-const escalationData = {
-  state: 'resolved',
-  title: 'Enterprise Tier Required',
-  diagnosis: 'This tenant requires backend config only available to Specialists.',
-  steps: [
-    { tag: 'action', text: 'Collect error details from customer.' },
-    { tag: 'escalate', text: 'Escalate via Live Assist → Integrations Specialist.' },
-  ],
-  escalate: true,
-  escalation_path: 'Live Assist → Integrations Specialist',
-  suggested_channel_post: 'Customer has Enterprise tier issue — escalating now.',
-  refs: [{ source: 'kb', title: 'Enterprise Tier Config' }],
-};
-
-const escBlocks = buildChatResolutionBlocks(escalationData);
-const escBadge = escBlocks[0];
-assert(escBadge.elements[0].text.includes('Needs escalation'), 'escalation badge: Needs escalation');
-
-const escPathBlock = escBlocks.find(b => b.type === 'context' && b.elements[0].text?.includes('Escalation path:'));
-assert(escPathBlock !== undefined, 'escalation path context block rendered');
-assert(escPathBlock.elements[0].text.includes('Live Assist → Integrations Specialist'), 'escalation path text correct');
-
-const escActions = escBlocks.find(b => b.type === 'actions');
-const escChannelPostBtn = escActions.elements.find(e => e.action_id === 'copy_channel_post');
-assert(escChannelPostBtn !== undefined, 'copy_channel_post button present when escalate: true');
-assert(escChannelPostBtn.value === 'Customer has Enterprise tier issue — escalating now.', 'copy_channel_post value is suggested_channel_post');
-const escNewChatBtn = escActions.elements.find(e => e.action_id === 'new_chat');
-assert(escNewChatBtn !== undefined, 'new_chat button still present in escalation state');
-
-// No chips when refs is empty
-const noRefsData = { ...resolvedData, refs: [] };
-const noRefsChatBlocks = buildChatResolutionBlocks(noRefsData);
-const noRefsChip = noRefsChatBlocks.find(b => b.type === 'context' && b.elements[0].text?.includes('Verified:'));
-assert(noRefsChip === undefined, 'no source chips when refs is empty');
-
-const dangerousChatBlocks = buildChatResolutionBlocks({
-  title: DANGEROUS_TEXT,
-  diagnosis: DANGEROUS_TEXT,
-  steps: [{ tag: DANGEROUS_TEXT, text: DANGEROUS_TEXT }],
-  escalate: true,
-  escalation_path: DANGEROUS_TEXT,
-  suggested_channel_post: 'Escalate this.',
-  refs: [{ source: 'kb', title: 'KB ref' }],
-});
-const dangerousChatJson = JSON.stringify(dangerousChatBlocks);
-assert(!dangerousChatJson.includes(DANGEROUS_TEXT), 'chat resolution blocks escape dangerous mrkdwn fields');
-assert(dangerousChatJson.includes(DANGEROUS_ESCAPED), 'chat resolution blocks keep escaped dangerous text visible');
-
-// ── 19. buildChannelPostModal ─────────────────────────────────────────────────
-console.log('\n🔹 buildChannelPostModal');
-
-const cpModal = buildChannelPostModal('Anyone seen Zapier failing after enabling API access? Need a hand here.');
-assert(cpModal.type === 'modal', 'buildChannelPostModal returns modal');
-assert(cpModal.title.text === '📋 Channel post', 'modal title is 📋 Channel post');
-assert(!('submit' in cpModal), 'buildChannelPostModal has no submit button (view-only)');
-assert(cpModal.close.text === 'Close', 'modal has Close button');
-const cpSection = cpModal.blocks.find(b => b.type === 'section');
-assert(cpSection !== undefined, 'modal has section block');
-assert(cpSection.text.text === 'Anyone seen Zapier failing after enabling API access? Need a hand here.', 'modal section contains the provided text');
-const cpContext = cpModal.blocks.find(b => b.type === 'context');
-assert(cpContext !== undefined, 'modal has context block with instructions');
-assert(cpContext.elements[0].text.includes('Select all and copy'), 'instructions say to select and copy');
-
 // ── 20. buildResponseBlocks — diagnosis + chips + channel post button ──────────
 console.log('\n🔹 buildResponseBlocks — new fields');
 
@@ -2960,14 +2835,6 @@ const overflowResult = {
 const overflowBlocks = buildResponseBlocks(overflowResult);
 assertWithinSlackLimits(overflowBlocks, 'buildResponseBlocks');
 assert(overflowBlocks.some(b => b.type === 'header'), 'overflow response still produces a header');
-
-const overflowChat = buildChatResolutionBlocks({
-  title: HUGE,
-  diagnosis: HUGE,
-  steps: [{ tag: 'action', text: HUGE }],
-  refs: [],
-});
-assertWithinSlackLimits(overflowChat, 'buildChatResolutionBlocks');
 
 const overflowModal = buildSourcesModal({
   diagnosis: HUGE,
