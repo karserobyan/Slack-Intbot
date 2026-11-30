@@ -17,6 +17,7 @@ import { layoutFor } from '../slack/answer-layout.js';
 import { checkRateLimit, rateLimitResetIn } from '../utils/rate-limiter.js';
 import { nominateResponse } from '../slack/nominations.js';
 import { runPipeline } from '../claude/pipeline.js';
+import { escapeMrkdwn } from '../slack/mrkdwn.js';
 import { recordQualityShadow } from '../quality/shadow-recorder.js';
 
 function stripBotMention(text) {
@@ -62,11 +63,11 @@ async function deliverPipelineResult({
     const qText = pipelineResult.clarifying_question;
     const blocks = buildFollowUpBlocks(qText);
     if (thinkingTs) {
-      await client.chat.update({ channel: channelId, ts: thinkingTs, blocks, text: qText.slice(0, 200) }).catch(async () => {
-        await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: qText.slice(0, 200) });
+      await client.chat.update({ channel: channelId, ts: thinkingTs, blocks, text: escapeMrkdwn(qText.slice(0, 200)) }).catch(async () => {
+        await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: escapeMrkdwn(qText.slice(0, 200)) });
       });
     } else {
-      await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: qText.slice(0, 200) });
+      await client.chat.postMessage({ channel: channelId, thread_ts: threadTs, blocks, text: escapeMrkdwn(qText.slice(0, 200)) });
     }
     appendToHistory(threadTs, [
       { role: 'user', content: query },
@@ -82,8 +83,8 @@ async function deliverPipelineResult({
   if (!followUp) attachCardId(view);
   const blocks = followUp ? buildThreadReplyBlocks(view) : buildResponseBlocks(view, { isDm });
   const fallbackText = followUp
-    ? String(view.diagnosis ?? view.issue_title ?? query).slice(0, 200)
-    : `Troubleshooting: ${view.issue_title} (${view.integration_type})`;
+    ? escapeMrkdwn(String(view.diagnosis ?? view.issue_title ?? query).slice(0, 200))
+    : `Troubleshooting: ${escapeMrkdwn(view.issue_title)} (${escapeMrkdwn(view.integration_type)})`;
 
   if (thinkingTs) {
     await client.chat.update({ channel: channelId, ts: thinkingTs, blocks, text: fallbackText }).catch(async () => {
@@ -272,7 +273,7 @@ export async function handleQuery({ rawText, channelId, threadTs, client, userId
       channel: channelId,
       thread_ts: threadTs,
       blocks: buildResponseBlocks(cachedView, { isDm }),
-      text: `Troubleshooting steps for: ${cachedView.issue_title}`,
+      text: `Troubleshooting steps for: ${escapeMrkdwn(cachedView.issue_title)}`,
     });
     appendToHistory(threadTs, [
       { role: 'user', content: query },

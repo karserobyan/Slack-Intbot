@@ -5300,6 +5300,45 @@ else process.env.QUALITY_NOMINATION_POLICY_ENABLED = oldQualityNominationPolicyE
 await rm(recorderTempDir, { recursive: true, force: true });
 await rm(mentionShadowDir, { recursive: true, force: true });
 
+const fallbackApiKey = process.env.ANTHROPIC_API_KEY;
+process.env.ANTHROPIC_API_KEY = 'test';
+const fallbackFetch = globalThis.fetch;
+let fallbackStep = 0;
+const fallbackResponses = [
+  anthropicMock('{"cleaned_question":"zapier webhook paused","intent":"troubleshooting","entities":{"integration":"Zapier","error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":"webhook paused"},"question_confidence":"high","clarifying_question":null,"search_plan":{"sources":[{"name":"slack","priority":"high","query":"zapier webhook paused"}],"rationale":"r"}}'),
+  anthropicMock('{"sufficient":true,"rationale":"good","refined_plan":null}'),
+  anthropicMock('{"issue_title":"Webhook <!channel> paused","integration_type":"Zapier <@U123>","confidence":"high","diagnosis":"The webhook is paused.","steps":[{"num":1,"title":"Resume the webhook","detail":"Resume the Zapier webhook.","tag":"backend"}],"involvement":{"needed":false,"who":null,"reason":null,"channel":null},"slack_refs":[],"atlassian_refs":[],"kb_refs":[],"sources_used":["slack"]}'),
+];
+globalThis.fetch = async (url, opts) => {
+  const u = typeof url === 'string' ? url : url.toString();
+  if (u.includes('truefoundry.cloud')) {
+    if (isHelpCenterSearch(opts)) return emptyHelpCenterResponse();
+    return fallbackResponses[fallbackStep++];
+  }
+  return new Response(JSON.stringify({ results: [], items: [], issues: [], messages: { matches: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+};
+const fallbackUpdates = [];
+await handleQuery({
+  rawText: '<@UBOT> Zapier webhook paused for the tenant',
+  channelId: 'C123',
+  threadTs: '1700000009.000',
+  userId: 'U123',
+  client: {
+    chat: {
+      postMessage: async (payload) => ({ ts: payload.thread_ts ?? '1700000009.111' }),
+      update: async (payload) => {
+        fallbackUpdates.push(payload);
+        return payload;
+      },
+    },
+  },
+});
+const firstAnswerFallback = fallbackUpdates.at(-1)?.text;
+assert(firstAnswerFallback === 'Troubleshooting: Webhook &lt;!channel&gt; paused (Zapier &lt;@U123&gt;)', 'first-answer fallback text escapes model-written title and type');
+globalThis.fetch = fallbackFetch;
+if (fallbackApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+else process.env.ANTHROPIC_API_KEY = fallbackApiKey;
+
 appendToHistory('follow-up-messaging', [
   { role: 'user', content: 'Zapier API access is off' },
   { role: 'assistant', content: 'Enable API access for the tenant.' },
