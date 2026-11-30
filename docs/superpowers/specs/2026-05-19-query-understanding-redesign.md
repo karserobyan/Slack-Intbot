@@ -1,5 +1,7 @@
 # Query-Understanding Redesign — Design Spec
 
+> **Status: implemented; this is the live pipeline's design record.** Historical, not current: the `NEW_PIPELINE` rollout and rollback (§5; the flag and the legacy path were deleted on 2026-09-28), the file lists (§6), and the success criteria (§8); the model names Haiku 4.5 / Sonnet 4.6 (the bot now sends gateway aliases set in `src/claude/anthropic-config.js`); the CSA/Specialist output and the Specialist Detail view (one audience now); `prompts/answerer.js` (split into `resolver.js` and `reply.js`, with a conditional Reply stage and a handoff-channel stage added). `process.md` was deleted on 2026-11-30 (`git show 68ceadc:process.md`). Current behaviour: `docs/functionality-overview.md`.
+
 _Date: 2026-05-19_
 _Branch (target): `feature/query-understanding-redesign`_
 

@@ -1,5 +1,7 @@
 # Intent-Driven Answer Card Implementation Plan
 
+> **Status: implemented (2026-11-24), with one change from this plan.** Tasks 4 and 6 were not built as written: there is no `shortId()` / `getCachedById()` in `cache.js`, and Full steps and Draft do not read the answer cache. They read a separate in-memory card store (`src/slack/card-store.js`: a random 12-hex `_cardId` per rendered card, 24 hours via `CARD_TTL_MS`, at most 300 cards) through `src/slack/card-modals.js`. The **Architecture** line below and the one-hour expiry in Task 7 describe the plan, not the code. Files this plan names that no longer exist (`process.md`, `docs/bot-briefing.md`) can be read with `git show 68ceadc:<path>`. Current behaviour: `docs/functionality-overview.md` §7.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make the Slack answer card short and shaped by the question: a guide-first card for "how do I…" questions, an answer-first card for "what / why / is it allowed" questions.

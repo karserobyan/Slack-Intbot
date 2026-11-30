@@ -41,14 +41,14 @@ Plumbing: the pipeline attaches the interpreter's `intent` to the answer, carrie
 
 Buttons: `Full steps` (only when steps or details were cut), `Draft` (only when another team is needed; the draft is no longer inline), `Sources`, `Wrong answer`, `New chat` (DM only). The full research paragraph moves into the Full steps view.
 
-Full steps and Draft open as modals. Content comes from the existing answer cache by the query already carried on the card; if the cache entry has expired, the modal says so and asks the person to ask again.
+Full steps and Draft open as modals. Content comes from a separate in-memory card store by an id carried on the card (see Implementation notes); if that card has expired, the modal says so and asks the person to ask again.
 
 Step colour dots and the honest-handoff path ("No direct match found" plus the question as the draft) are kept.
 
 ## Left to the builder
 
 - Exact sentence-splitting for the Answer lead; the 140-character one-line rule.
-- Whether the modal content comes from the cache lookup (preferred) or is packed into the button value like Sources.
+- Where the modal content comes from (decided during the build: the card store, not the answer cache and not the button value; see Implementation notes).
 - Updating the card-shape tests (about 48 references to `buildResponseBlocks`; those without an intent stay on today's layout) and adding tests for both new layouts.
 
 ## Open item

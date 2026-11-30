@@ -214,7 +214,7 @@ The bot currently runs locally in Socket Mode. The repository has no Dockerfile,
 | `test.js`, `test/` | Test suite, its environment setup, and the fixture files |
 | `scripts/` | Fixture runners, smoke scripts, log watcher |
 | `cli.js` | CLI simulator |
-| `docs/` | `functionality-overview.md` (behaviour reference), `APP-REFERENCE.md` (every file and feature), `superpowers/` (kept design docs) |
+| `docs/` | `functionality-overview.md` (behaviour reference), `APP-REFERENCE.md` (every file and feature), `HISTORY.md` (design history), `superpowers/` (kept design docs) |
 | `data/` | Runtime data, git-ignored |
 | `.cursor/skills/integrationsbot/SKILL.md` | Edit contract for AI agents working on the bot |
 
