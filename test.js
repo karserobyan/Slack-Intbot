@@ -1671,6 +1671,30 @@ const kb5 = await readFile(TEST_KB, 'utf-8');
 assert(kb5.includes('## Angi'), 'appendKbArticle creates new section for unknown integration');
 assert(kb5.includes('## Zapier'), 'appendKbArticle preserves existing sections');
 
+const NEAR_KB = join(testDataDir, '__test-knowledge-near.md');
+await writeFile(NEAR_KB, '# KB\n\n## Custom API Integration (Developer Portal)\n\n- [auto, 2026-01-01] Shared title: Old step.\n\n## Zapier\n\n- [auto, 2026-01-01] Sync failures after migration: Re-run sync.\n', 'utf-8');
+assert(await hasIssueTitle('Custom API Integration', 'Shared title', NEAR_KB) === false, 'hasIssueTitle does not match a near-miss section header');
+assert(await hasIssueTitle('Zapier', 'Sync', NEAR_KB) === false, 'hasIssueTitle compares whole titles, not substrings');
+assert(await hasIssueTitle('Zapier', 'Sync failures after migration', NEAR_KB) === true, 'hasIssueTitle finds the exact title in the exact section');
+assert(await appendBotResponse('Custom API Integration', 'Shared title', ['New step'], [], NEAR_KB) === true, 'appendBotResponse writes when only a near-miss section has the title');
+const nearKb = await readFile(NEAR_KB, 'utf-8');
+assert(/^## Custom API Integration$/m.test(nearKb), 'near-miss integration name gets its own exact section');
+assert(nearKb.indexOf('New step') > nearKb.indexOf('\n## Custom API Integration\n'), 'near-miss entry lands under its own section');
+assert(!nearKb.slice(0, nearKb.indexOf('\n## Zapier')).includes('New step'), 'near-miss entry is not written into the (Developer Portal) section');
+assert(await appendBotResponse('Custom API Integration', 'Shared title', ['Again'], [], NEAR_KB) === false, 'appendBotResponse dedupes inside the exact section');
+await appendBotResponse('Zapier\n## Evil Integration', 'Title\n## Evil', ['Step one\n## Evil step', '## Evil step two'], ['Slack #ask-integrations\n## Evil ref'], NEAR_KB);
+await appendKbArticle('## Evil KB', 'https://help.servicetitan.com/evil\n## Evil url', '## Evil title\n## Evil', 'Snippet\n## Evil snippet', NEAR_KB);
+const evilKb = await readFile(NEAR_KB, 'utf-8');
+const evilHeaders = evilKb.split('\n').filter(l => l.startsWith('#'));
+assert(JSON.stringify(evilHeaders) === JSON.stringify(['# KB', '## Custom API Integration (Developer Portal)', '## Zapier', '## Custom API Integration', '## Zapier ## Evil Integration', '## Evil KB']), `model text cannot forge a section header in knowledge.md (got ${JSON.stringify(evilHeaders)})`);
+assert(evilKb.includes('- [kb, ') && evilKb.includes('] Evil title ## Evil — https://help.servicetitan.com/evil ## Evil url — Snippet ## Evil snippet'), 'kb fields keep their text on one line with the leading # run stripped');
+const DEFAULT_KB_TEST = join(testDataDir, '__test-knowledge-default.md');
+await writeFile(DEFAULT_KB_TEST, '## Zapier\n\n- [kb, 2026-01-01] Default title — https://help.servicetitan.com/default-kb — x\n', 'utf-8');
+_setKnowledgeWriterDefaultFileForTest(DEFAULT_KB_TEST);
+assert(await hasKbUrl('https://help.servicetitan.com/default-kb') === true, 'hasKbUrl defaults to the test-overridable knowledge file');
+assert(await hasIssueTitle('Zapier', 'Default title') === true, 'hasIssueTitle defaults to the test-overridable knowledge file');
+_setKnowledgeWriterDefaultFileForTest(null);
+
 try { await writeFile(TEST_KB, '', 'utf-8'); } catch { /* ok */ }
 
 // ── 15. Nominations ──────────────────────────────────────────────────────────

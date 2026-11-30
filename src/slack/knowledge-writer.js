@@ -62,27 +62,40 @@ function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function insertUnderSection(content, integration, line) {
-  const sectionHeader = `## ${integration}`;
-  const sectionIdx = content.indexOf(`\n${sectionHeader}`);
+// Model text must stay on one line and must not start with '#', or it could
+// forge a section header in knowledge.md.
+function oneLine(value) {
+  return String(value ?? '').replace(/\s*[\r\n]+\s*/g, ' ');
+}
 
-  if (sectionIdx !== -1) {
-    const afterHeader = sectionIdx + sectionHeader.length + 1;
-    const nextSectionIdx = content.indexOf('\n## ', afterHeader);
-    const insertAt = nextSectionIdx !== -1 ? nextSectionIdx : content.length;
-    const before = content.slice(0, insertAt).trimEnd();
-    const after = content.slice(insertAt);
+function entryField(value) {
+  return oneLine(value).replace(/^\s*#+\s*/, '');
+}
+
+function findSection(content, integration) {
+  const header = new RegExp(`(?:^|\\n)## ${escapeRegex(integration)}(?=\\r?\\n|$)`).exec(content);
+  if (!header) return null;
+  const start = header.index + header[0].length;
+  const next = content.indexOf('\n## ', start);
+  return { start, end: next === -1 ? content.length : next };
+}
+
+function insertUnderSection(content, integration, line) {
+  const section = findSection(content, integration);
+  if (section) {
+    const before = content.slice(0, section.end).trimEnd();
+    const after = content.slice(section.end);
     return `${before}\n${line}${after}`;
   }
 
   const trimmed = content.trimEnd();
-  return `${trimmed}\n\n${sectionHeader}\n\n${line}\n`;
+  return `${trimmed}\n\n## ${integration}\n\n${line}\n`;
 }
 
 /**
  * Returns true if the given URL already appears anywhere in the KB file.
  */
-export async function hasKbUrl(url, filePath = DEFAULT_KB_FILE) {
+export async function hasKbUrl(url, filePath = defaultKbFile()) {
   return (await readKb(filePath)).includes(url);
 }
 
@@ -90,11 +103,12 @@ export async function hasKbUrl(url, filePath = DEFAULT_KB_FILE) {
  * Returns true if an entry with the given issue title already exists
  * under the integration's section.
  */
-export async function hasIssueTitle(integration, title, filePath = DEFAULT_KB_FILE) {
+export async function hasIssueTitle(integration, title, filePath = defaultKbFile()) {
   const content = await readKb(filePath);
-  const sectionRegex = new RegExp(`## ${escapeRegex(integration)}\\s*([\\s\\S]*?)(?=\\n## |$)`);
-  const match = content.match(sectionRegex);
-  return match ? match[1].includes(title) : false;
+  const section = findSection(content, entryField(integration));
+  if (!section) return false;
+  const entry = new RegExp(`^- \\[(?:auto|kb), [^\\]]*\\] ${escapeRegex(entryField(title))}(?::| — |$)`);
+  return content.slice(section.start, section.end).split('\n').some((line) => entry.test(line));
 }
 
 /**
@@ -112,9 +126,10 @@ export async function appendKbArticle(integration, url, title, snippet, filePath
     _writeQueue = _writeQueue
       .then(async () => {
         if (_failWritesForTest) throw new Error('knowledge writer failure injected for test');
-        if (await hasKbUrl(url, filePath)) { resolve(false); return; }
-        const line = `- [kb, ${today()}] ${title} — ${url} — ${snippet}`;
-        await writeKb(insertUnderSection(await readKb(filePath), integration, line), filePath);
+        const safeUrl = oneLine(url);
+        if (await hasKbUrl(safeUrl, filePath)) { resolve(false); return; }
+        const line = `- [kb, ${today()}] ${entryField(title)} — ${safeUrl} — ${entryField(snippet)}`;
+        await writeKb(insertUnderSection(await readKb(filePath), entryField(integration), line), filePath);
         resolve(true);
         clearKnowledgeCache();
         if (client && getFeedbackChannelId()) {
@@ -145,9 +160,9 @@ function appendBotResponseWithStatusInternal(integration, issueTitle, steps, ref
         resolve({ status: 'duplicate' });
         return;
       }
-      const refsText = refs.length > 0 ? ` Confirmed in ${refs.join(' + ')}.` : '';
-      const line = `- [auto, ${today()}] ${issueTitle}: ${steps.join('; ')}.${refsText}`;
-      await writeKb(insertUnderSection(await readKb(filePath), integration, line), filePath);
+      const refsText = refs.length > 0 ? ` Confirmed in ${refs.map(oneLine).join(' + ')}.` : '';
+      const line = `- [auto, ${today()}] ${entryField(issueTitle)}: ${steps.map(entryField).join('; ')}.${refsText}`;
+      await writeKb(insertUnderSection(await readKb(filePath), entryField(integration), line), filePath);
       resolve({ status: 'written' });
       clearKnowledgeCache();
       if (client && getFeedbackChannelId()) {
