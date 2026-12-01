@@ -144,7 +144,7 @@ When `involvement.needed` is false, `who` and `channel` are null and `suggestion
 
 ### Layout (`buildResponseBlocks` in `src/slack/blocks.js`, `src/slack/answer-layout.js`)
 Every layout opens with a header: the confidence icon and the issue title.
-- **Guide** (`how-to`, `integration-setup`): **Start here**, one guide link chosen from the returned refs (the one the research text names, else the first help-center ref, else the first Confluence ref; omitted when there is none), then at most 5 one-line steps.
+- **Guide** (`how-to`, `integration-setup`): **Start here**, one guide link, but only when the research text itself quotes that article's title (help-center refs are checked first, then Confluence; there is no "first hit" fallback, because the first hit is not necessarily about the question). Then **Answer**, the research text cut to at most 3 sentences, always keeping the sentence that links a source, then at most 5 one-line steps. With no quoted guide the card is just Answer and Steps.
 - **Answer** (`policy`, `troubleshooting`): **Answer**, the research text cut to at most 3 sentences, always keeping the sentence that links a source, then at most 3 one-line steps.
 - **Full layout** (no intent, or `unclear`): **Research** (the diagnosis with the sources it names linked), **What to do** with every step (cap 20), and, when another team is needed, the channel line and the draft inline.
 - One-line steps keep their colour dot (blue action, orange backend, green verify, red escalate), the bold number and title, and about the first 140 characters of the detail.
@@ -154,7 +154,7 @@ Every layout opens with a header: the confidence icon and the issue title.
 - Links are rendered only for `https` URLs on `servicetitan.slack.com`, `servicetitan.atlassian.net`, and `help.servicetitan.com`; anything else shows as plain text. Model text is escaped with `escapeMrkdwn`.
 
 ### Buttons
-- **Compact layouts, in order:** 📋 Full steps (Guide: whenever there is research text or something was cut; Answer: only when something was cut), 📝 Draft (when another team is needed), 🔍 Sources (when any refs exist), 👎 Wrong Answer, 💬 New chat (DMs only).
+- **Compact layouts, in order:** 📋 Full steps (both compact layouts: only when something was cut: the answer was cut to 3 sentences or hit the section length limit, steps were dropped, or a step detail was shortened), 📝 Draft (when another team is needed), 🔍 Sources (when any refs exist), 👎 Wrong Answer, 💬 New chat (DMs only).
 - **Full layout:** 👎 Wrong Answer, 🔍 Sources, 💬 New chat (DMs only).
 - **🔍 Sources** carries its data in the button value, which Slack caps at 2,000 characters: at most 3 refs per type (falling back to 2, then 1, if it does not fit), each URL cut to 150 characters, title to 60, and the diagnosis to 300. The modal shows the diagnosis as "Root Cause", then the Slack (public only), Atlassian, and help-center refs from that value. Refs beyond those, and text beyond those lengths, are not shown, and a URL cut at 150 characters can be a broken link.
 - **👎 Wrong Answer** carries the question (up to 400 characters), issue title, and integration type, shortened further when needed so the value stays under Slack's limit.

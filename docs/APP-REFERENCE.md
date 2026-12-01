@@ -82,7 +82,7 @@ Tests are named by their `🔹` heading in `test.js` (with the heading's line).
 
 | # | Feature | What it does | Code | Env vars | Data files | Tests |
 |---|---|---|---|---|---|---|
-| 3.1 | Answer card layouts | Guide (how-to, setup), Answer (policy, troubleshooting), full layout (unclear / no intent); header, steps, channel line, `Sources:` fallback line | blocks.js:232-387, answer-layout.js | — | — | Legacy answer card (:463), Intent-driven card (:873), Answer layout helpers (:5765), Block Kit clamping (:2802), Edge Cases (:1137) |
+| 3.1 | Answer card layouts | Guide (how-to, setup: answer first, "Start here" only when the answer names that article), Answer (policy, troubleshooting), full layout (unclear / no intent); header, steps, channel line, `Sources:` fallback line | blocks.js:232-387, answer-layout.js | — | — | Legacy answer card (:463), Intent-driven card (:873), Answer layout helpers (:5765), Block Kit clamping (:2802), Edge Cases (:1137) |
 | 3.2 | Sources button and modal | Refs packed into the button value (< 2,000 chars), modal lists Root Cause and refs | blocks.js:165-184, 429-442, 697-763; index.js:82 | — | — | Sources Modal (:1477), Sources Button (:1540) |
 | 3.3 | Full steps and Draft | Modals rebuilt from the in-memory card store; "Answer expired" after `CARD_TTL_MS` or a restart | card-store.js, card-modals.js, blocks.js:765-810; index.js:97, 110 | `CARD_TTL_MS` | — | Card modals (:5902), Card store (:6035), Step number escaping (:6103), Card buttons after a fast answer (:5536) |
 | 3.4 | Wrong Answer feedback | Modal → pending record → review card → Approve moves it into the corrections pool the Resolver reads | blocks.js:574-630, feedback-submission.js, feedback.js, review-actions.js:22 | `FEEDBACK_REVIEW_CHANNEL_ID` (+ 2 legacy aliases), `MODERATOR_USER_IDS` | `feedback-pending.json`, `feedback.json` | Feedback Module (:1197), Feedback Moderation (:1253), Moderation authorization (:1791) |
@@ -122,7 +122,7 @@ Every tracked file (`git ls-files`). "Exports" lists the exported names; names m
 | `README.md` | Onboarding: intro, Quick Start, Slack app setup, environment table, tests, CLI, scripts, hosting, layout |
 | `CLAUDE.md` | Instructions for Claude Code sessions (branch workflow, `node test.js`, style, key files) |
 | `cli.js` | Terminal simulator (`npm run cli`): readline loop, accounting check, in-memory cache, `runPipeline`, coloured output, `/wrong` (saves pending feedback), `/feedback` (lists approved), `quit`/`exit`. No exports |
-| `test.js` | The whole unit suite: plain `assert`, mocked `fetch`, no network; about 50 `🔹` sections; exit code 1 on any failure. 1466 asserts at this commit |
+| `test.js` | The whole unit suite: plain `assert`, mocked `fetch`, no network; about 50 `🔹` sections; exit code 1 on any failure. 1480 asserts at this commit |
 
 ### 4.2 `src/` entry point and handlers
 
