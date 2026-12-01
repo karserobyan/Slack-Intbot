@@ -6226,14 +6226,16 @@ console.log('\n🔹 deep research: freshness core');
   assert(toIsoDate('June 26, 2026') === '2026-06-26', 'page_age text');
   assert(toIsoDate('Jan 1, 2026') === '2026-01-01', 'page_age text near a year boundary');
   assert(toIsoDate('  2026-10-15  ') === '2026-10-15', 'surrounding whitespace is ignored');
-  for (const bad of [null, undefined, '', '   ', 'abc', NaN, Infinity, -Infinity, '1999-01-01', {}, [], true, '2026-13-45', 1e20, '1e20', -1700000000, 0, '0', '9999999999999999999999', '+275760-09-13T00:00:00Z']) {
+  for (const bad of [null, undefined, '', '   ', 'abc', NaN, Infinity, -Infinity, '1999-01-01', {}, [], true, '2026-13-45', 1e20, '1e20', -1700000000, 0, '0', '9999999999999999999999', '+275760-09-13T00:00:00Z', 'Version 5', 'abc 1', 'abc 1 UTC', '2026-02-31', '2026-13-01', '2026-04-31', '2027-02-29']) {
     assert(toIsoDate(bad) === null, `bad date ${String(bad)} gives null`);
   }
+  assert(toIsoDate('2028-02-29') === '2028-02-29' && toIsoDate('2026-12-31') === '2026-12-31', 'real calendar days, including a leap day, still parse');
   assert(toIsoDate('2000-01-01') === '2000-01-01', 'year 2000 is the earliest accepted');
 
   assert(bandOf('2026-06-01', now) === 'fresh' && bandOf('2025-06-01', now) === 'aging' && bandOf('2024-01-01', now) === 'old', 'bands');
   assert(bandOf(null, now) === 'aging' && bandOf('2027-05-01', now) === 'fresh', 'undated is aging, future is fresh');
   assert(bandOf(undefined, now) === 'aging' && bandOf('', now) === 'aging' && bandOf('not a date', now) === 'aging', 'a missing or malformed date is aging, not old');
+  assert(bandOf('2026-02-31', now) === 'aging' && bandOf('2026-13-01', now) === 'aging', 'a calendar-invalid date is undated (aging), not fresh');
   assert(bandOf('2025-12-01', now) === 'fresh' && bandOf('2025-11-30', now) === 'aging', 'exactly 365 days is fresh, 366 is aging');
   assert(bandOf('2024-12-01', now) === 'aging' && bandOf('2024-11-30', now) === 'old', 'exactly 730 days is aging, 731 is old');
   assert(bandOf('2025-12-01', new Date('2026-12-01T23:59:00Z')) === 'fresh', 'the time of day does not move a date across a band');
@@ -6259,6 +6261,7 @@ console.log('\n🔹 deep research: freshness core');
   assert(/^\d{4}-\d{2}-\d{2}$/.test(todayIso()), 'todayIso defaults to the current time');
   assert(shortDate('2023-03-05') === 'Mar 2023' && shortDate('2026-12-31') === 'Dec 2026', 'shortDate is month and year');
   assert(shortDate(null) === '' && shortDate(undefined) === '' && shortDate('') === '' && shortDate('garbage') === '', 'shortDate is empty for a missing or malformed date');
+  assert(shortDate('2026-02-31') === '' && shortDate('2026-13-01') === '', 'shortDate is empty for a calendar-invalid date');
 
   assert.deepEqual(assessFreshness([], now), { newest: null, level: 'ok', dated: 0, undated: 0 }, 'assessFreshness: no refs is ok');
   assert.deepEqual(assessFreshness([{ date: '2026-10-01' }], now), { newest: '2026-10-01', level: 'ok', dated: 1, undated: 0 }, 'assessFreshness: a recent ref is ok');
@@ -6270,6 +6273,7 @@ console.log('\n🔹 deep research: freshness core');
   assert(assessFreshness([{ date: '2024-12-01' }], now).level === 'old' && assessFreshness([{ date: '2024-11-30' }], now).level === 'very-old', 'assessFreshness: 730 days is old, 731 is very-old');
   assert(assessFreshness([{ date: '2027-05-01' }], now).level === 'ok', 'assessFreshness: a future date counts as fresh');
   assert.deepEqual(assessFreshness([{ date: 'not a date' }, { date: '' }, { date: 5 }, { date: {} }], now), { newest: null, level: 'ok', dated: 0, undated: 4 }, 'assessFreshness: a malformed date is undated, not old and not a crash');
+  assert.deepEqual(assessFreshness([{ date: '2026-02-31' }, { date: '2025-09-01' }], now), { newest: '2025-09-01', level: 'old', dated: 1, undated: 1 }, 'assessFreshness: a calendar-invalid date is undated and cannot become the newest ref');
   assert.deepEqual(assessFreshness([{ date: 'not a date' }, { date: '2023-03-05' }], now), { newest: '2023-03-05', level: 'very-old', dated: 1, undated: 1 }, 'assessFreshness: a malformed date beside a real one is undated');
 
   const oldLine = freshnessLine({ newest: '2023-03-05', level: 'old', dated: 1, undated: 1 });

@@ -7,6 +7,7 @@ const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const NUMERIC = /^-?\d+(\.\d+)?$/;
 const HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2}|GMT|UTC)$/i;
 const ISO_DATETIME = /^\d{4}-\d{2}-\d{2}T/;
+const YEAR = /\b(?:19|20)\d{2}\b/;
 const BAND_RANK = { fresh: 0, aging: 1, old: 2 };
 
 function epochMs(value) {
@@ -16,8 +17,11 @@ function epochMs(value) {
   if (typeof value !== 'string') return NaN;
   const text = value.trim();
   if (NUMERIC.test(text)) return epochMs(Number(text));
+  if (ISO_DAY.test(text)) return dayMs(text);
+  // Date.parse turns free text that merely contains a number ("Version 5") into a date.
+  if (!YEAR.test(text)) return NaN;
+  if (HAS_ZONE.test(text)) return Date.parse(text);
   // Date.parse reads zone-less text such as "June 26, 2026" in local time, which can land on the wrong UTC day.
-  if (ISO_DAY.test(text) || HAS_ZONE.test(text)) return Date.parse(text);
   return Date.parse(ISO_DATETIME.test(text) ? `${text}Z` : `${text} UTC`);
 }
 
@@ -35,7 +39,10 @@ export function todayIso(now = new Date()) {
 }
 
 function dayMs(date) {
-  return typeof date === 'string' && ISO_DAY.test(date) ? Date.parse(date) : NaN;
+  if (typeof date !== 'string' || !ISO_DAY.test(date)) return NaN;
+  const ms = Date.parse(date);
+  // Date.parse rolls "2026-02-31" over to March 3 instead of rejecting it.
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === date ? ms : NaN;
 }
 
 function ageDays(date, now) {
@@ -55,9 +62,8 @@ export function sortByBand(items, now = new Date()) {
 }
 
 export function shortDate(date) {
-  if (typeof date !== 'string' || !ISO_DAY.test(date)) return '';
-  const month = MONTHS[Number(date.slice(5, 7)) - 1];
-  return month ? `${month} ${date.slice(0, 4)}` : '';
+  if (Number.isNaN(dayMs(date))) return '';
+  return `${MONTHS[Number(date.slice(5, 7)) - 1]} ${date.slice(0, 4)}`;
 }
 
 export function assessFreshness(refs, now = new Date()) {
