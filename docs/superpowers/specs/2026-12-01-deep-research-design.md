@@ -6,6 +6,8 @@ Date: 2026-12-01. Status: draft for the owner's approval. Nothing here is built 
 
 The owner's words (2026-12-01): the bot "does not check all the nuances", and for "How can I connect American Home Shield to ServiceTitan" it is possible through Dispatch.me. "It is not our job, but it still can be done." They want the bot to "check everything", think 5 results per source is too little, and want a Google-style search "so we can check if the third party mentioned offers an integration, that might not be documented in Slack". Then: "let's focus on the best quality answer, where everything is considered". They liked the 14:04 AHS answer (answer first, no native integration, customers built it on the open API, the AHS + Dispatch.me workflow flagged), so that tone and shape must survive.
 
+Then, on the design: "we need to prioritize the newer info vs the old, and if we only find old info, the user should be warned in a way".
+
 Who it serves: integrations support agents asking in Slack. Success: an agent gets what ServiceTitan supports, what is not ours but possible, and who to ask, each tied to a source they can open.
 
 ## What the code does today (measured 2026-12-01)
@@ -20,6 +22,8 @@ Who it serves: integrations support agents asking in Slack. Success: an agent ge
 
 Each source gets one Interpreter query, so "AHS" and "American Home Shield" are never both tried. Confluence and Jira also cut it to 8 words and turn punctuation into spaces ("Dispatch.me" becomes "Dispatch me"); Slack and the help center pass it through as written. The Evaluator may refine at most 2 sources once, prefers "sufficient" when results are passable, and is sent the full text of every source. Round 2 replaces a source's round-1 results instead of adding to them. The Sources button holds at most 3 refs per type, and the modal shows only those.
 
+No search result carries a date today. Slack refs hold url, channel and the first 200 characters; Confluence refs hold title, url and excerpt; Jira refs hold title, url and status; help-center refs hold title and url. None of the prompts is told today's date. The quality layer's `inferFreshness` (`src/quality/source-scoring.js`) looks for `timestamp`, `date`, `updated` or `created` on a ref and so always answers "unknown".
+
 Probes run for this design:
 - A help-center article is plain server-rendered text. The `.md` form of an article is about 8 KB. The Integrations list page does not mention American Home Shield.
 - The live Slack user token has `channels:history` (read from Slack's scope header on 2026-12-01), so public thread replies can be read. The README's user-token table does not list it and must be corrected. If the scope is ever removed, thread reads fail open.
@@ -33,12 +37,13 @@ Probes run for this design:
 4. Abbreviation and alias coverage ("AHS" and "American Home Shield") in the searches.
 5. When sources disagree, the answer says so and names each side.
 6. "Not ServiceTitan's to support, but possible" is a stated outcome, separate from "ServiceTitan supports it".
+7. Newer evidence leads, and an answer that rests only on old evidence says so on the card (section 8).
 
 ## Non-goals
 
 - Google Custom Search. There is no Google API in this setup; the gateway's web search is the engine.
 - Crawling vendor sites ourselves, or logging in anywhere.
-- Changing the card layout. The Sources modal gains a Web group; nothing else on the card changes shape.
+- Changing the card layout. The Sources modal gains a Web group and a date on each row, and the card gains one warning line, only when the sources are old; nothing else on the card changes shape.
 - Raising the 60-second hard cap.
 - Saving web results into `data/knowledge.md`.
 
@@ -48,6 +53,7 @@ Probes run for this design:
 - Private or locked Slack content read into an answer or shown to a reader.
 - Slower answers with no better content: depth must show up in the answer, or it is cost for nothing.
 - A web page's text obeyed as an instruction.
+- An old source presented as current with no sign of its age, or a date the model guessed. Dates come from the sources' own fields, read by code.
 
 ## Constraints
 
@@ -91,13 +97,14 @@ The Interpreter adds `alt_query` per source: aliases, the full vendor name for a
 
 ### 4. Evaluator
 
-Judge sufficiency against the whole question, not "anything passable": did we find ServiceTitan's position, evidence of third-party documentation if a third party is named, and any contradiction. It sees a condensed view (title plus the first 400 characters of each item), not the full deep text, so its 15 s call stays fast. It may refine up to 3 of Slack, Confluence, Jira and the help center in round 2 with new keywords. `web` runs in round 1 only. Round 2 results are merged with round 1 by URL (round 1 is no longer replaced), inside the same budget.
+Judge sufficiency against the whole question, not "anything passable": did we find ServiceTitan's position, evidence of third-party documentation if a third party is named, and any contradiction. It sees a condensed view (title plus the first 400 characters of each item), not the full deep text, so its 15 s call stays fast. It sees each item's date (section 8) and may call the evidence insufficient when the best items are over a year old and the question is about current behavior. It may refine up to 3 of Slack, Confluence, Jira and the help center in round 2 with new keywords. `web` runs in round 1 only. Round 2 results are merged with round 1 by URL (round 1 is no longer replaced), inside the same budget.
 
 ### 5. Resolver
 
 - New rules: say separately what ServiceTitan supports, what is third-party-possible, and who to ask; attribute every web claim to its source by name; when sources disagree, state both; a conclusion resting only on web text is capped at medium confidence and says "third-party claim, not verified by ServiceTitan".
 - What the reader sees without a click: the compact card shows the first 3 sentences of the diagnosis plus the sentence that cites a source, and Full steps holds the rest. So the Resolver is told that its first three sentences must carry ServiceTitan's position, the third-party outcome, and who to ask, and that the unverified caveat and any disagreement go in those sentences or in the citing sentence. This is a prompt rule, checked with the fixture runner; the card layout does not change.
 - The hedging ban stays (the prompt and `grounding.js` replace any diagnosis containing "may be", "likely", "probably" or "could be" with the "no match" text). Web findings are therefore written as attributions and flat statements: "Housecall Pro's help page documents a Dispatch.me integration for home-warranty jobs; it does not name AHS. ServiceTitan has not verified this." The new rule says so explicitly, and a fixture case pins it.
+- Dates and conflicts follow section 8: the Resolver is told today's date and sees each item's date, and when sources conflict the newer leads and the older is named with its date.
 - Existing hard rules stay: no invented references, no invented steps, no locked channels, cite the sources that changed the answer.
 - `sources_used` gains `web`; the Resolver output gains `web_refs`.
 
@@ -115,9 +122,39 @@ Judge sufficiency against the whole question, not "anything passable": did we fi
 - Every new fetch (articles, threads, descriptions, web) is optional: a failure removes that extra and the answer still ships.
 - The 1-hour answer cache is unchanged; it is in memory and a restart clears it, so answers cached before the deploy do not outlive the restart.
 
+### 8. Freshness: newer first, and a warning when only old evidence exists
+
+**Where each date comes from** (read by code from the source's own field; none is read today):
+
+| Source | Date means | Field |
+|---|---|---|
+| Slack | Message date; for a thread, the newest reply we read | `ts` on each search match (returned today, unused); replies carry their own `ts` |
+| Confluence | Last edited | `lastModified` on each search result. Confirm live in the build; fallback is `version.when` via `expand=version` on the page read that already happens |
+| Jira | Last updated | Add `updated` to the requested fields (the query already sorts by it) |
+| Help center | Last updated | `updated:` in the `.md` front matter, so only for the top 4 whose text we read; the other 4 are undated. The front matter's `stale:` flag is not used: it was `true` on an article updated six weeks earlier, so its meaning is unknown |
+| Web | Page age, when the tool has one | `page_age` on the tool's structured results; present on 7 of 20 results in the probe (for example "June 26, 2026"), absent otherwise |
+
+Each ref gets `date` (an ISO string) or none. `date` is the name `source-scoring.js` already reads, so the quality layer's `freshness` stops being "unknown" with no change there (the builder checks its tests). The model never writes or guesses a date: no field means "date unknown". A Confluence or help-center date is when the page was last edited, not when someone last checked it is true; the warning copy says "updated", not "verified".
+
+**Age bands** (constants in one place; my call): fresh is 12 months or less, aging is 12 to 24 months, old is over 24 months. The 24-month line is the 730-day "stale" cut `source-scoring.js` already uses. An undated item sits with aging: neither promoted nor demoted.
+
+**Newer first.**
+- Within each source, after the search returns its 8, 8, 10 or 8 items, a stable sort by band (fresh, then aging and undated, then old), keeping the source's own relevance order inside a band. That order decides which items get the deep reads (thread replies, article text, descriptions) and which are trimmed first when the research budget is exceeded. Nothing is dropped for age alone: an old policy page still reaches the Resolver. The cost: a very relevant older item can sit behind a weaker newer one; all items still go to the Resolver and only 3 or 4 per source get a deep read.
+- Every item line in the prompts carries its date (`[2026-10-15]` or `[date unknown]`), and the Resolver and Evaluator prompts are told today's date.
+- When two sources conflict, the newer one leads and the older is named with its date. A chat message and an official page never silently override each other: both are stated with their dates.
+- The web search prompt asks for recent sources and for the page date when the page states one. Only the tool's structured `page_age` becomes a ref date.
+
+**The warning when only old evidence exists** is computed by code, not written by the model, so the hedging ban does not apply to it and the model cannot forget it.
+- After the answer is grounded, take the refs the answer cites (the refs it returns) and find the newest date among them. If the newest dated one is over 12 months old, the card shows one context line, for example "⚠️ The newest source I found is from Mar 2023. Check it is still current." Over 24 months the line is stronger (builder words both).
+- Undated cited sources do not trigger the line by themselves (most search-only help-center hits and many web results are undated, and every such answer would warn). When some cited sources are undated the line says how many: "Newest dated source is from Mar 2023; 2 others have no date." When nothing cited has a date, there is no line.
+- The same rule caps confidence at medium in code (low stays low). The web-only cap in section 5 is applied in code the same way, not only asked for in the prompt.
+- The Sources modal shows a short date (for example "Mar 2023") beside each source that has one.
+- The Resolver prompt states the same rule, so the diagnosis can say flatly "the latest report is from March 2023". A date is a fact, not a hedge.
+- Auto-answer drafts and thread follow-ups use the same card builder, so they get the same line.
+
 ## Left to the builder
 
-File layout (a `web-search.js` beside `kb-search.js` is expected), exact prompt wording, the char-budget trimming algorithm, ADF-to-text for Jira descriptions, test fixtures.
+File layout (a `web-search.js` beside `kb-search.js` is expected), exact prompt wording, the char-budget trimming algorithm, ADF-to-text for Jira descriptions, test fixtures, the warning copy, date formatting and where the warning line sits on the card.
 
 ## My calls the owner should check
 
@@ -127,6 +164,10 @@ File layout (a `web-search.js` beside `kb-search.js` is expected), exact prompt 
 4. Third-party links rendered as clickable links.
 5. Round 2 merges with round 1 instead of replacing it; `web` is round 1 only.
 6. The Sources modal reads from the card store.
+7. Age bands of 12 and 24 months, undated items treated as aging.
+8. The old-evidence warning is computed by code from the cited refs only; undated sources do not trigger it; confidence is capped at medium over 12 months.
+9. The stable re-sort by age band is within each source, not across sources.
+10. The only card changes are the warning line and a date on Sources rows.
 
 ## Needs the owner outside the code
 
@@ -134,7 +175,7 @@ Confirm that open-web search through the `integrationsbot-internal` gateway acco
 
 ## Verification
 
-- Failing tests first for each piece: thread reads skip non-public channels, `.md` fetches only for the help-center host, budget trimming, web fail-open, no web on the Interpreter-fallback path, the sanitiser, `web_refs` only from tool results, grounding accepts web text, round 2 merges, the Evaluator gets the condensed view, the Sources modal reads the card store and never cuts a URL.
-- Run the three fixture runners after the prompt changes; add AHS / Dispatch.me cases.
-- Run a set of real questions through the real pipeline and read the cards: the owner's top questions plus AHS, and compare with the 14:04 answer the owner liked.
+- Failing tests first for each piece: thread reads skip non-public channels, `.md` fetches only for the help-center host, budget trimming, web fail-open, no web on the Interpreter-fallback path, the sanitiser, `web_refs` only from tool results, grounding accepts web text, round 2 merges, the Evaluator gets the condensed view, the Sources modal reads the card store and never cuts a URL. Freshness: each source's date is read from its field (Slack `ts`, Confluence `lastModified`, Jira `updated`, help-center front matter, web `page_age`), a missing field gives no date, the band sort is stable and within a source, budget trimming drops the oldest first, the warning fires only from cited refs (none, over 12 months, over 24 months, some undated, all undated), the confidence cap, and the warning line and modal dates on the card.
+- Run the three fixture runners after the prompt changes; add AHS / Dispatch.me cases, a conflict case (an older doc against a newer Slack report: the newer leads, both dated) and an only-old case (a single 3-year-old Slack message: the answer states its age).
+- Run a set of real questions through the real pipeline and read the cards: the owner's top questions plus AHS, and compare with the 14:04 answer the owner liked. Find at least one real question whose only evidence is old and read its card for the warning.
 - Suite on a clean copy must pass before any PR.
