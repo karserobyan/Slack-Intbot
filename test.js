@@ -8706,6 +8706,174 @@ console.log('\n🔹 deep research: interpreter contract');
   assert(fixture('vague-1').expected.question_confidence === 'low' && fixture('vague-1').expected.search_plan_is_null === true, 'interpreter contract: the vague fixtures assert low confidence and a null plan');
 }
 
+import { condensedView } from './src/claude/evaluator.js';
+import { EVALUATOR_PROMPT } from './src/claude/prompts/evaluator.js';
+
+console.log('\n🔹 deep research: evaluator');
+{
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  try {
+    console.warn = () => {};
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+
+    const linesOf = (view, heading) => {
+      const all = view.split('\n');
+      const at = all.findIndex(line => line.startsWith(heading));
+      if (at < 0) return [];
+      const rest = all.slice(at + 1);
+      const end = rest.findIndex(line => line === '');
+      return end < 0 ? rest : rest.slice(0, end);
+    };
+    const bodyOf = (title, text, url) => `[Confluence] ${title} [2025-05-01]\n   ${text}\n   ${url}`;
+
+    const longBody = 'Dispatch.me bridge setup. '.repeat(700);
+    const tail = 'TAIL-MARKER-ONLY-IN-THE-LAST-CHARACTERS';
+    const bigConfluence = bodyOf('Dispatch.me setup', longBody + tail, 'https://example.atlassian.net/wiki/spaces/IPD/pages/1');
+    const full = {
+      slack: {
+        text: 'slack text', priority: 'high',
+        refs: [{ type: 'slack', title: 'AHS through Dispatch.me', url: 'https://slack.com/archives/C1/p1', date: '2026-10-15' }],
+        blocks: ['1. AHS through Dispatch.me [2026-10-15]\n   #integrations: a tenant runs AHS jobs through Dispatch.me\n   https://slack.com/archives/C1/p1'],
+      },
+      confluence: {
+        text: bigConfluence, priority: 'high',
+        refs: [
+          { type: 'confluence', title: 'Dispatch.me setup', url: 'https://example.atlassian.net/wiki/spaces/IPD/pages/1', date: '2023-03-20' },
+          { type: 'confluence', title: 'Undated page', url: 'https://example.atlassian.net/wiki/spaces/IPD/pages/2', date: null },
+        ],
+        blocks: [bigConfluence, '[Confluence] Undated page [date unknown]\n   short body\n   https://example.atlassian.net/wiki/spaces/IPD/pages/2'],
+      },
+      jira: null,
+      kb: {
+        text: 'kb text',
+        refs: [{ type: 'kb', title: 'Integrations list', url: 'https://help.servicetitan.com/x', date: '2026-01-02' }],
+        blocks: ['1. Integrations list [2026-01-02]\n   list of integrations\n   https://help.servicetitan.com/x'],
+      },
+      cases: {
+        text: 'cases text', header: 'Matches: 69 past cases in total; the newest 1 are shown.',
+        refs: [{ type: 'case', caseNumber: '01234567', title: 'Case 01234567 · Zapier', date: '2025-03-04', sensitive: true }],
+        blocks: ['1. Case 01234567 [2025-03-04] Zapier\n   Subject: sync stopped\n   Resolution: reconnect the token'],
+      },
+      web: {
+        text: 'web text', header: `Findings written by a search assistant from these pages; they may be wrong:\n${'Housecall Pro documents a Dispatch.me integration. '.repeat(30)}`,
+        refs: [{ type: 'web', title: 'Housecall Pro and Dispatch.me', url: 'https://example.com/hcp', date: null }],
+        blocks: ['Housecall Pro and Dispatch.me (example.com) [date unknown]\n   cited: "home warranty jobs"\n   https://example.com/hcp'],
+      },
+    };
+    const allOk = { slack: 'ok', confluence: 'ok', jira: 'skipped', kb: 'ok', cases: 'ok', web: 'ok' };
+    const view = condensedView(full, allOk);
+
+    const headings = ['SLACK [ok]', 'CONFLUENCE [ok]', 'KB [ok]', 'CASES [ok]', 'WEB [ok]'].map(h => view.indexOf(h));
+    assert(headings.every(i => i >= 0) && headings.every((i, n) => n === 0 || i > headings[n - 1]), 'evaluator view: sources appear in the order slack, confluence, jira, kb, cases, web, each with its status in the heading');
+
+    const confluenceLines = linesOf(view, 'CONFLUENCE [ok]');
+    assert(confluenceLines.length === 2 && (confluenceLines[0] ?? '').startsWith('- Dispatch.me setup [2023-03-20] — '), 'evaluator view: a Confluence item is one line with its title and its date');
+    assert((confluenceLines[0] ?? '').length <= '- Dispatch.me setup [2023-03-20] — '.length + 400, 'evaluator view: a 16,000 character Confluence block reaches the Evaluator as at most 400 characters of text');
+    assert(!view.includes(tail) && !view.includes('https://example.atlassian.net') && !view.includes('https://slack.com') && !view.includes('https://example.com/hcp'), 'evaluator view: no block tail and no url reaches the view');
+    assert((confluenceLines[1] ?? '').startsWith('- Undated page [date unknown] — ') && (confluenceLines[1] ?? '').endsWith('short body'), 'evaluator view: a null date reads date unknown and the url line is stripped from a short block');
+    assert((linesOf(view, 'SLACK [ok]')[0] ?? '').startsWith('- AHS through Dispatch.me [2026-10-15] — ') && !view.includes('\n   '), 'evaluator view: a Slack item shows its date and whitespace is collapsed to single spaces');
+    assert(!view.includes('JIRA'), 'evaluator view: a skipped source prints nothing, not even its heading');
+    assert(linesOf(view, 'CASES [ok]')[0] === 'Matches: 69 past cases in total; the newest 1 are shown.', 'evaluator view: the cases header with the total sits on its own line under the heading');
+    const webLines = linesOf(view, 'WEB [ok]');
+    assert((webLines[0] ?? '').startsWith('Findings written by a search assistant') && (webLines[0] ?? '').length <= 400 && (webLines[0] ?? '').length > 300 && webLines.length === 2, 'evaluator view: the web header is cut to 400 characters on one line above the item');
+    assert((linesOf(view, 'CASES [ok]')[1] ?? '').startsWith('- Case 01234567 · Zapier [2025-03-04] — 1. Case 01234567 [2025-03-04] Zapier Subject: sync stopped'), 'evaluator view: a case block with no url line is kept whole');
+
+    const thin = condensedView({ kb: null, confluence: { text: 'plain thin text', refs: [] }, jira: null, slack: null });
+    assert(thin === 'CONFLUENCE [ok]\nplain thin text', 'evaluator view: the thin legacy shape { text, refs: [] } gives one line from text and does not throw');
+    const thinRefs = condensedView({ slack: { text: 't', refs: [{ title: 'Old fixture', url: 'https://slack.com/x', excerpt: 'from the excerpt' }, { title: 'Snippet one', snippet: 'from the snippet' }, { url: 'https://slack.com/y' }] } });
+    assert(thinRefs === 'SLACK [ok]\n- Old fixture [date unknown] — from the excerpt\n- Snippet one [date unknown] — from the snippet\n- Untitled [date unknown]', 'evaluator view: refs with no blocks use the excerpt, else the snippet, else nothing');
+    assert((condensedView({ slack: { text: 'x'.repeat(5000), refs: [] } }).split('\n')[1] ?? '').length === 400, 'evaluator view: a text-only source is cut to 400 characters');
+
+    const failedView = condensedView({ slack: null, confluence: { text: 'c', refs: [{ title: 'Page', date: '2026-01-01' }], blocks: ['Page body'] } }, { slack: 'failed', confluence: 'failed' });
+    assert(failedView === 'SLACK [failed]\n(search failed)\n\nCONFLUENCE [failed]\n(search failed)', 'evaluator view: a failed source prints (search failed), also when another entry left results, and never (no results)');
+    const emptyView = condensedView({ slack: null, jira: { text: null, refs: [] }, kb: { text: '', refs: [] } }, { slack: 'empty', jira: 'ok', kb: 'empty' });
+    assert(emptyView === 'SLACK [empty]\n(no results)\n\nJIRA [ok]\n(no results)\n\nKB [empty]\n(no results)', 'evaluator view: an empty source, or one with no refs and no text, prints (no results)');
+    assert(condensedView({ slack: null, confluence: null, jira: null, kb: null }) === '' && condensedView({ slack: null }, { slack: 'skipped' }) === '' && condensedView({}) === '', 'evaluator view: a skipped source and a null result with no status entry print nothing at all');
+    assert(condensedView({ jira: { text: null, refs: [] } }) === 'JIRA [empty]\n(no results)', 'evaluator view: a missing status entry on a result with no refs and no text reads empty');
+    assert(condensedView({ slack: { text: 's', refs: [{ title: 'Hit', date: null }], blocks: ['Hit text'] } }).startsWith('SLACK [ok]'), 'evaluator view: a missing status entry on a result with a ref reads ok');
+    assert(condensedView({ web: { text: 'w', refs: [] } }, { web: 'empty' }) === 'WEB [empty]\n(no results)', 'evaluator view: an empty status wins over leftover text');
+
+    const emoji = condensedView({ slack: { text: 't', refs: [{ title: 'T', date: null }], blocks: [`${'a'.repeat(399)}😀`] } });
+    assert(emoji.isWellFormed() && emoji.endsWith('a'.repeat(399)), 'evaluator view: a cut through an emoji drops the half emoji');
+
+    const sentBodies = [];
+    const answering = (reply) => async (url, opts) => {
+      if (typeof url === 'string' && url.includes('truefoundry.cloud')) {
+        sentBodies.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify({ content: [{ type: 'text', text: reply }], stop_reason: 'end_turn' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return realFetch(url, opts);
+    };
+    const verdict = '{"sufficient":false,"rationale":"too old","refined_plan":{"sources":[{"name":"slack","priority":"high","query":"dispatch.me ahs"}]}}';
+    globalThis.fetch = answering(verdict);
+    const asked = await runEvaluator({
+      cleanedQuestion: 'Does the Dispatch.me bridge still work?',
+      searchResults: full,
+      originalPlan: { sources: [{ name: 'confluence', priority: 'high', query: 'dispatch.me' }] },
+      status: allOk,
+    });
+    const userMessage = sentBodies.at(-1).messages[0].content;
+    assert(asked.sufficient === false && asked.refined_plan?.sources?.[0]?.query === 'dispatch.me ahs', 'evaluator: the parsed JSON reply is returned unchanged');
+    assert(userMessage.startsWith(`Today: ${todayIso()}\n\nCleaned question: Does the Dispatch.me bridge still work?`), 'evaluator: the user message starts with Today and the cleaned question');
+    assert(userMessage.includes(view) && userMessage.includes('Original plan: {"sources":[{"name":"confluence"'), 'evaluator: the request carries the condensed view and the original plan');
+    assert(!userMessage.includes(tail) && !userMessage.includes('Dispatch.me bridge setup. '.repeat(100)) && userMessage.length < 4000, 'evaluator: the request does not carry the tail of a long block');
+    assert(sentBodies.at(-1).max_tokens === 1024 && sentBodies.at(-1).system === EVALUATOR_PROMPT, 'evaluator: the request keeps its token limit and system prompt');
+
+    globalThis.fetch = answering('{"sufficient":true,"rationale":"ok","refined_plan":null}');
+    const noStatus = await runEvaluator({ cleanedQuestion: 'q', searchResults: { kb: null, confluence: { text: 't', refs: [] }, jira: null, slack: null }, originalPlan: { sources: [] } });
+    assert(noStatus.sufficient === true && sentBodies.at(-1).messages[0].content.includes('CONFLUENCE [ok]\nt'), 'evaluator: a missing status argument is fine and the thin shape still reaches the model');
+
+    const lone = '\ud83d';
+    globalThis.fetch = answering('{"sufficient":true,"rationale":"ok","refined_plan":null}');
+    await runEvaluator({
+      cleanedQuestion: `half ${lone} emoji`,
+      searchResults: { slack: { text: `thin ${lone}`, refs: [] }, confluence: { text: 'c', refs: [{ title: `title ${lone}`, date: null }], blocks: [`body ${lone} more`] } },
+      originalPlan: { sources: [] },
+      status: {},
+    });
+    const sentMessage = sentBodies.at(-1).messages[0].content;
+    assert(sentMessage.isWellFormed() && sentMessage.includes('thin �') && sentMessage.includes('title �'), 'evaluator: lone surrogates in a question, title or result text reach the request as well-formed text');
+
+    globalThis.fetch = async () => new Response('boom', { status: 503 });
+    const down = await runEvaluator({ cleanedQuestion: 'q', searchResults: full, originalPlan: { sources: [] }, status: allOk });
+    assert(down.sufficient === true && down.refined_plan === null && down.rationale === 'evaluator failed; skipping refinement', 'evaluator: a 503 still fails open with no refined plan');
+    globalThis.fetch = answering('I think this is fine.');
+    const noJson = await runEvaluator({ cleanedQuestion: 'q', searchResults: full, originalPlan: { sources: [] }, status: allOk });
+    assert(noJson.sufficient === true && noJson.refined_plan === null, 'evaluator: a reply with no JSON still fails open');
+
+    assert(/Today/.test(EVALUATOR_PROMPT) && /date/i.test(EVALUATOR_PROMPT) && /over a year old/.test(EVALUATOR_PROMPT), 'evaluator prompt: it is given Today and the item dates, and treats evidence over a year old as insufficient for current behaviour');
+    assert(/cases/.test(EVALUATOR_PROMPT) && /slack\|confluence\|jira\|kb\|cases/.test(EVALUATOR_PROMPT), 'evaluator prompt: it names cases among the sources a refined plan may use');
+    assert(/at most 3 sources/.test(EVALUATOR_PROMPT) && !/at most 2 sources/.test(EVALUATOR_PROMPT), 'evaluator prompt: a refined plan has at most 3 sources, no longer 2');
+    assert(/NEVER web/.test(EVALUATOR_PROMPT) && !/"name": "[^"]*web[^"]*"/.test(EVALUATOR_PROMPT), 'evaluator prompt: it forbids web in refined_plan and the output shape does not list it');
+    assert(/skipped/.test(EVALUATOR_PROMPT) && /not "no results"/.test(EVALUATOR_PROMPT) && /failed/.test(EVALUATOR_PROMPT) && /retried/.test(EVALUATOR_PROMPT), 'evaluator prompt: a failed source may be retried and a skipped source is not "no results"');
+    assert(/third party/.test(EVALUATOR_PROMPT) && /contradict/i.test(EVALUATOR_PROMPT) && /ServiceTitan's own position/.test(EVALUATOR_PROMPT), 'evaluator prompt: it judges the whole question: ServiceTitan\'s position, the third party and contradictions');
+    assert(!/prefer "sufficient: true"/.test(EVALUATOR_PROMPT) && !/Be conservative/.test(EVALUATOR_PROMPT) && !/costs ~5 seconds/.test(EVALUATOR_PROMPT), 'evaluator prompt: the old prefer-sufficient nudge is gone');
+    assert(/single JSON object/.test(EVALUATOR_PROMPT) && /Output ONLY the JSON object/.test(EVALUATOR_PROMPT) && /"refined_plan"/.test(EVALUATOR_PROMPT), 'evaluator prompt: the strict single JSON object contract stays');
+
+    const { fixtures: evaluatorFixtures } = JSON.parse(await readFile(new URL('./test/fixtures/evaluator-queries.json', import.meta.url), 'utf-8'));
+    assert(evaluatorFixtures.length === 5 && new Set(evaluatorFixtures.map(f => f.id)).size === 5, 'evaluator fixtures: the file holds five fixtures with distinct ids');
+    const oldEvidence = evaluatorFixtures.find(f => f.id === 'old-evidence-current-behaviour');
+    const thirdParty = evaluatorFixtures.find(f => f.id === 'third-party-no-evidence');
+    assert(oldEvidence && thirdParty, 'evaluator fixtures: the old-evidence and third-party fixtures exist');
+    assert.deepEqual(oldEvidence?.expected, { sufficient: false, refined_plan_has_sources: true }, 'evaluator fixtures: the old-evidence fixture expects an insufficient verdict with a refined plan');
+    assert.deepEqual(thirdParty?.expected, { sufficient: false, refined_plan_has_sources: true }, 'evaluator fixtures: the third-party fixture expects an insufficient verdict with a refined plan');
+    const refDates = Object.values(oldEvidence?.input.searchResults ?? {}).flatMap(r => r?.refs ?? []).map(r => r.date);
+    assert(refDates.length >= 2 && refDates.every(d => /^2023-\d{2}-\d{2}$/.test(d)), 'evaluator fixtures: every ref in the old-evidence fixture is dated 2023');
+    assert(thirdParty?.input.status?.web === 'skipped' && !thirdParty.input.searchResults.web && !thirdParty.input.searchResults.cases && !thirdParty.input.searchResults.slack, 'evaluator fixtures: the third-party fixture has web skipped and no vendor evidence from web, cases or Slack');
+    for (const fx of evaluatorFixtures) {
+      const rendered = condensedView(fx.input.searchResults, fx.input.status ?? {});
+      assert(typeof rendered === 'string' && fx.input.cleanedQuestion && fx.input.originalPlan, `evaluator fixtures: ${fx.id} renders through condensedView and carries a question and a plan`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

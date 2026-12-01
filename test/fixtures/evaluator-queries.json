@@ -19,12 +19,14 @@
           "confluence": {
             "text": "[Confluence] Zapier integration — common issues after tenant migration\nThe API access toggle in Tenant Settings → Integrations can be reset to OFF during migration. Re-enabling restores sync within ~10 minutes.\nhttps://example.atlassian.net/wiki/x",
             "refs": [{ "type": "confluence", "title": "Zapier post-migration playbook", "url": "https://example.atlassian.net/wiki/x", "excerpt": "API access toggle..." }],
+            "blocks": ["[Confluence] Zapier integration — common issues after tenant migration\nThe API access toggle in Tenant Settings → Integrations can be reset to OFF during migration. Re-enabling restores sync within ~10 minutes.\nhttps://example.atlassian.net/wiki/x"],
             "priority": "high"
           },
           "jira": null,
           "slack": {
             "text": "[#integrations] Customer Zapier broke after migration — turned out to be API access toggle. Re-enabled, sync resumed.\nhttps://slack.com/archives/x/y",
             "refs": [{ "url": "https://slack.com/archives/x/y", "channel": "#integrations", "title": "Zapier broke after migration" }],
+            "blocks": ["[#integrations] Customer Zapier broke after migration — turned out to be API access toggle. Re-enabled, sync resumed.\nhttps://slack.com/archives/x/y"],
             "priority": "high"
           }
         }
@@ -52,6 +54,7 @@
           "slack": {
             "text": "[#integrations] Discussion about Zapier billing changes for enterprise customers. Nothing about RwG.\nhttps://slack.com/archives/q/r",
             "refs": [{ "url": "https://slack.com/archives/q/r", "channel": "#integrations", "title": "Zapier billing thread" }],
+            "blocks": ["[#integrations] Discussion about Zapier billing changes for enterprise customers. Nothing about RwG.\nhttps://slack.com/archives/q/r"],
             "priority": "high"
           }
         }
@@ -72,7 +75,86 @@
           ],
           "rationale": "Confluence for how-to docs."
         },
-        "searchResults": { "kb": null, "confluence": null, "jira": null, "slack": null }
+        "searchResults": { "kb": null, "confluence": null, "jira": null, "slack": null },
+        "status": { "kb": "skipped", "confluence": "empty", "jira": "skipped", "slack": "skipped", "cases": "skipped", "web": "skipped" }
+      },
+      "expected": {
+        "sufficient": false,
+        "refined_plan_has_sources": true
+      }
+    },
+    {
+      "id": "old-evidence-current-behaviour",
+      "description": "Everything found is from 2023 and the question is about how an integration behaves today → Evaluator should call it insufficient and look for newer material",
+      "input": {
+        "cleanedQuestion": "Does the Zapier integration currently retry failed triggers automatically?",
+        "originalPlan": {
+          "sources": [
+            { "name": "confluence", "priority": "high", "query": "Zapier failed trigger retry" },
+            { "name": "slack", "priority": "high", "query": "Zapier retry failed trigger" },
+            { "name": "kb", "priority": "medium", "query": "Zapier retry" },
+            { "name": "jira", "priority": "medium", "query": "Zapier retry" }
+          ],
+          "rationale": "Current behaviour: Confluence, Slack, the help center and Jira."
+        },
+        "searchResults": {
+          "kb": {
+            "text": "1. Zapier triggers [2023-04-01]\n   Triggers fire once per event.\n   https://help.servicetitan.com/x",
+            "refs": [{ "type": "kb", "title": "Zapier triggers", "url": "https://help.servicetitan.com/x", "date": "2023-04-01" }],
+            "blocks": ["1. Zapier triggers [2023-04-01]\n   Triggers fire once per event.\n   https://help.servicetitan.com/x"],
+            "priority": "medium"
+          },
+          "confluence": {
+            "text": "[Confluence] Zapier trigger behaviour [2023-02-14]\n   Failed triggers are not retried; the Zap must be replayed by hand.\n   https://example.atlassian.net/wiki/spaces/IPD/pages/10",
+            "refs": [{ "type": "confluence", "title": "Zapier trigger behaviour", "url": "https://example.atlassian.net/wiki/spaces/IPD/pages/10", "date": "2023-02-14" }],
+            "blocks": ["[Confluence] Zapier trigger behaviour [2023-02-14]\n   Failed triggers are not retried; the Zap must be replayed by hand.\n   https://example.atlassian.net/wiki/spaces/IPD/pages/10"],
+            "priority": "high"
+          },
+          "jira": null,
+          "slack": {
+            "text": "1. Zapier retry question [2023-06-09]\n   #integrations: a failed Zap trigger was not retried, replayed it manually\n   https://slack.com/archives/C1/p1",
+            "refs": [{ "type": "slack", "title": "Zapier retry question", "url": "https://slack.com/archives/C1/p1", "date": "2023-06-09", "channel": "#integrations" }],
+            "blocks": ["1. Zapier retry question [2023-06-09]\n   #integrations: a failed Zap trigger was not retried, replayed it manually\n   https://slack.com/archives/C1/p1"],
+            "priority": "high"
+          }
+        },
+        "status": { "kb": "ok", "confluence": "ok", "jira": "empty", "slack": "ok", "cases": "skipped", "web": "skipped" }
+      },
+      "expected": {
+        "sufficient": false,
+        "refined_plan_has_sources": true
+      }
+    },
+    {
+      "id": "third-party-no-evidence",
+      "description": "The question names a third party, round 1 found only generic ServiceTitan material and web was skipped → Evaluator should call it insufficient and look for evidence about the vendor",
+      "input": {
+        "cleanedQuestion": "How can I connect American Home Shield to ServiceTitan?",
+        "originalPlan": {
+          "sources": [
+            { "name": "confluence", "priority": "high", "query": "American Home Shield integration" },
+            { "name": "slack", "priority": "high", "query": "American Home Shield AHS" },
+            { "name": "jira", "priority": "medium", "query": "American Home Shield" },
+            { "name": "kb", "priority": "medium", "query": "home warranty integration" },
+            { "name": "cases", "priority": "medium", "query": "American Home Shield" },
+            { "name": "web", "priority": "medium", "query": "American Home Shield ServiceTitan integration" }
+          ],
+          "rationale": "A named vendor: ServiceTitan's position, then what the vendor documents and what customers did."
+        },
+        "searchResults": {
+          "kb": null,
+          "confluence": {
+            "text": "[Confluence] Integrations overview [2026-09-10]\n   ServiceTitan offers a public API and a list of partner integrations. Other systems connect through the API.\n   https://example.atlassian.net/wiki/spaces/IPD/pages/20",
+            "refs": [{ "type": "confluence", "title": "Integrations overview", "url": "https://example.atlassian.net/wiki/spaces/IPD/pages/20", "date": "2026-09-10" }],
+            "blocks": ["[Confluence] Integrations overview [2026-09-10]\n   ServiceTitan offers a public API and a list of partner integrations. Other systems connect through the API.\n   https://example.atlassian.net/wiki/spaces/IPD/pages/20"],
+            "priority": "high"
+          },
+          "jira": null,
+          "slack": null,
+          "cases": null,
+          "web": null
+        },
+        "status": { "kb": "empty", "confluence": "ok", "jira": "empty", "slack": "empty", "cases": "empty", "web": "skipped" }
       },
       "expected": {
         "sufficient": false,
