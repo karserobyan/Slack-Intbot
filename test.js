@@ -7429,6 +7429,19 @@ console.log('\n🔹 deep research: open web');
     assert(sanitizeWebQuery('Acme Plumbing and Acme sync', { redact: ['Acme', 'Acme Plumbing'] }) === 'and sync', 'open web: a longer redact string goes before a shorter one inside it');
     assert(sanitizeWebQuery('does A.B (Co) sync', { redact: ['A.B (Co)'] }) === 'does sync', 'open web: a redact string is matched literally, not as a pattern');
     assert(sanitizeWebQuery('ab sync tenant', { redact: ['ab', '  ', ''] }) === 'ab sync tenant', 'open web: a redact string shorter than 3 characters, or blank, is ignored');
+    assert(sanitizeWebQuery('contact bob@acme.com about sync', { redact: ['acme'] }) === 'contact about sync', 'open web: an email is removed whole before a redact string can cut into it');
+    assert(sanitizeWebQuery('see https://acme.com/secret-path-123 now', { redact: ['acme'] }) === 'see now', 'open web: a url is removed whole before a redact string can cut into it');
+    assert(sanitizeWebQuery('check www.acme.com/orders/9f3 status', { redact: ['acme'] }) === 'check status', 'open web: a www address is removed whole before a redact string can cut into it');
+    assert(sanitizeWebQuery('mail bob@www.acme.com now') === 'mail now' && sanitizeWebQuery('open https://a.io/x?u=bob@acme.com&r=https://c.io/z now') === 'open now', 'open web: an email that holds a www address, and a url that holds an email, leave no residue');
+    assert(sanitizeWebQuery('sk_fake_0123456789abcdefghijklmn-1234567890 and acme 5551234567', { redact: ['acme'] }) === 'and', 'open web: a key-shaped token holding a digit run goes whole, with redact and phone steps after it');
+    assert(sanitizeWebQuery('server 192.168.1.20 and 10.0.0.1 time out') === 'server and time out', 'open web: IPv4 addresses are removed');
+    assert(sanitizeWebQuery('python 3.12.1 sdk 999.1.1.1 ok') === 'python 3.12.1 sdk 999.1.1.1 ok', 'open web: a version number, or four numbers that are not octets, are not taken for an IP address');
+    assert(sanitizeWebQuery('token sk_fake_0123456789abcdefghijklmn failed') === 'token failed' && sanitizeWebQuery('id 123e4567-e89b-12d3-a456-426614174000 x') === 'id x', 'open web: key and uuid shaped tokens are removed');
+    assert(sanitizeWebQuery(`k1${'x'.repeat(21)} k1${'x'.repeat(22)}`) === `k1${'x'.repeat(21)}`, 'open web: a token needs 24 characters to count as key-shaped');
+    assert(sanitizeWebQuery('integration-with-quickbooks-online-sync-troubleshooting steps') === 'integration-with-quickbooks-online-sync-troubleshooting steps', 'open web: a long token with no digit is kept');
+    assert(sanitizeWebQuery('id １２３４５６７ x') === 'id x' && sanitizeWebQuery('id ١٢٣٤٥٦٧ x') === 'id x', 'open web: full-width and Arabic-Indic digit runs of 6 or more are removed');
+    assert(sanitizeWebQuery('ＺＡＰＩＥＲ sync') === 'ZAPIER sync', 'open web: the query is NFKC normalised');
+    assert(sanitizeWebQuery('zapier ＡＣＭＥ sync', { redact: ['ＡＣＭＥ'] }) === 'zapier sync' && sanitizeWebQuery('zapier acme sync', { redact: ['ＡＣＭＥ'] }) === 'zapier sync', 'open web: a redact string is normalised the same way as the query');
     assert(sanitizeWebQuery('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty') === 'one two three four five six seven eight nine ten eleven twelve', 'open web: 20 words are cut to the first 12');
     assert(sanitizeWebQuery('  zapier \n  webhook\tfails  ') === 'zapier webhook fails', 'open web: spaces, tabs and newlines collapse to single spaces');
     assert(sanitizeWebQuery('see www.example.com/x and http://a.io/p?q=1 ok') === 'see and ok', 'open web: www and http urls are removed');
@@ -7451,6 +7464,9 @@ console.log('\n🔹 deep research: open web');
     assert(apiCalls[0].opts.signal instanceof AbortSignal && timerLog.includes(20000), 'open web: the request is abortable and has a 20 s timer');
     await searchWeb('Acme Plumbing zapier', { redact: ['Acme Plumbing'] });
     assert(sentBody().messages[0].content === 'zapier', 'open web: the redact list reaches the sanitiser');
+    await searchWeb('zapier bob@acme.com via https://acme.com/secret-path-123', { redact: ['acme'] });
+    assert(sentBody().messages[0].content === 'zapier via' && !apiCalls.at(-1).opts.body.includes('bob') && !apiCalls.at(-1).opts.body.includes('secret-path'), 'open web: an email or url that overlaps a redact string is not sent in part');
+    assert(sent.system.includes('Always use the web_search tool before answering.') && !('tool_choice' in sent), 'open web: the system prompt tells the model to search first and the call does not force the tool');
 
     install([searchUse, toolResult([hit('one', { page_age: 'June 26, 2026' }), hit('two')]), said('Summary of both.')]);
     const basic = await searchWeb('zapier webhook');
@@ -7507,6 +7523,15 @@ console.log('\n🔹 deep research: open web');
     assert(titles.blocks[1].split('\n').length === 2 && titles.refs[1].title === 'Line one https://example.com/forged Line two', 'open web: a title with newlines is one line so it cannot fake a url line');
     assert(titles.refs[3].title === 'example.com' && titles.refs[4].title === 'example.com', 'open web: a missing or non-string title falls back to the host');
 
+    install([toolResult([hit('cr1', { url: 'https://user:pw@example.com/a' }), hit('cr2', { url: 'https://user@example.com/b' }), hit('cr3', { url: 'https://:pw@example.com/c' }), hit('cr4', { url: 'https://example.com/@user' })]), said('x')]);
+    const creds = await searchWeb('zapier');
+    assert(creds.refs.map(r => r.url).join() === 'https://example.com/@user' && !creds.text.includes('pw@') && !creds.text.includes('user@'), 'open web: an https url with a username or password is not a ref');
+
+    install([toolResult([hit('lt1', { title: 'T'.repeat(300) }), hit('lt2', { title: `${'a'.repeat(199)}😀bbb` }), hit('lt3', { title: 'S'.repeat(200) })]), said('x')]);
+    const longTitles = await searchWeb('zapier');
+    assert(longTitles.refs[0].title === 'T'.repeat(200) && longTitles.refs[1].title === 'a'.repeat(199) && longTitles.refs[2].title === 'S'.repeat(200) && longTitles.text.isWellFormed(), 'open web: a title is cut to 200 characters and never through the middle of an emoji');
+    assert(longTitles.blocks[0] === `${'T'.repeat(200)} (example.com) [date unknown]\n   ${pageUrl('lt1')}`, 'open web: the block carries the cut title');
+
     install([toolResult([hit('n', { url: 'https://Example.COM/a b?q=1#frag' })]), said('x')]);
     const normal = await searchWeb('zapier');
     assert(normal.refs[0].url === 'https://example.com/a%20b?q=1#frag' && normal.refs[0].host === 'example.com' && normal.blocks[0].endsWith('\n   https://example.com/a%20b?q=1#frag'), 'open web: the ref url and host are the parsed form, not the raw string');
@@ -7524,8 +7549,12 @@ console.log('\n🔹 deep research: open web');
     const noFindings = await searchWeb('zapier');
     assert(noFindings.refs.length === 1 && noFindings.header === undefined && noFindings.text === noFindings.blocks[0], 'open web: results without findings give no header and text is the blocks');
     install([toolResult([]), said('The model wrote findings but no page came back.')]);
-    const noRefs = await searchWeb('zapier');
-    assert(noRefs.refs.length === 0 && noRefs.blocks.length === 0 && noRefs.text === `${HEADER}\nThe model wrote findings but no page came back.`, 'open web: findings with no results are returned with an empty refs list');
+    const noRefs = statusLog();
+    assert(await searchWeb('zapier', { onStatus: noRefs.onStatus }) === null && noRefs.length === 0, 'open web: findings with no structured result are unsourced and give null without a status');
+    install([searchUse, toolResult([hit('http', { url: 'http://example.com/a' })]), said('Findings about https://news.example.com/only-in-text.')]);
+    assert(await searchWeb('zapier') === null, 'open web: findings whose only links are not usable results give null');
+    install([said('Written from memory with no search at all.')]);
+    assert(await searchWeb('zapier') === null, 'open web: findings with no search result block give null');
     const empties = statusLog();
     install([searchUse, toolResult([])]);
     assert(await searchWeb('zapier', { onStatus: empties.onStatus }) === null && empties.length === 0, 'open web: an empty result list and no text give null without a status');
@@ -7539,13 +7568,19 @@ console.log('\n🔹 deep research: open web');
     const failures = statusLog();
     for (const content of [
       [searchUse, { type: 'web_search_tool_result', tool_use_id: 'x', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } }, said('I could not find anything.')],
-      [toolResult([hit('good')]), { type: 'web_search_tool_result', tool_use_id: 'y', content: { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' } }, said('partial')],
       [{ type: 'web_search_tool_result', tool_use_id: 'z' }, said('x')],
+      [toolResult([]), { type: 'web_search_tool_result', tool_use_id: 'w', content: { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' } }, said('x')],
     ]) {
       install(content);
-      assert(await searchWeb('zapier', { onStatus: failures.onStatus }) === null, 'open web: a search that came back as an error object gives null');
+      assert(await searchWeb('zapier', { onStatus: failures.onStatus }) === null, 'open web: when every search came back as an error object, or none gave a result, the result is null');
     }
-    assert(failures.join() === 'failed,failed,failed', 'open web: each errored search reports failed');
+    assert(failures.join() === 'failed,failed,failed', 'open web: a search that came back as an error object and left no usable ref reports failed');
+    const partial = statusLog();
+    install([toolResult([hit('good', { page_age: 'June 26, 2026' })]), { type: 'web_search_tool_result', tool_use_id: 'y', content: { type: 'web_search_tool_result_error', error_code: 'max_uses_exceeded' } }, said('Found one page.', [cite(pageUrl('good'), 'the quote')])]);
+    const mixed = await searchWeb('zapier', { onStatus: partial.onStatus });
+    assert(mixed.refs.length === 1 && mixed.refs[0].url === pageUrl('good') && mixed.header === `${HEADER}\nFound one page.` && mixed.blocks[0].includes('cited: "the quote"') && partial.length === 0, 'open web: one errored search next to a good result keeps the result and reports no failure');
+    install([{ type: 'web_search_tool_result', tool_use_id: 'y', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } }, toolResult([hit('late')]), said('x')]);
+    assert((await searchWeb('zapier', { onStatus: partial.onStatus })).refs.map(r => r.url).join() === pageUrl('late') && partial.length === 0, 'open web: an error object before the good result changes nothing');
     globalThis.fetch = async () => json({ content: {} });
     const malformed = statusLog();
     assert(await searchWeb('zapier', { onStatus: malformed.onStatus }) === null && malformed.join() === 'failed', 'open web: a reply with no content list reports failed');

@@ -2,9 +2,11 @@
  * Open-web search: the web_search tool through the ServiceTitan AI Gateway with no domain lock.
  *
  * Returns { text, refs, blocks, header? } (blocks[i] is the prompt text for refs[i]; header is the
- * model's written findings), or null on a switch-off, a missing key, a failed search or nothing found.
- * Refs come only from the tool's structured results, never from URLs in the model's text. The query is
- * sanitised before it leaves, and everything that comes back is third-party text to be treated as data.
+ * model's written findings), or null on a switch-off, a missing key, a failed search or no usable result.
+ * Refs come only from the tool's structured results, never from URLs in the model's text, and findings
+ * with no ref are dropped: they would be the model's memory presented as web evidence. One errored search
+ * next to a good result keeps the result. The query is sanitised before it leaves, and everything that
+ * comes back is third-party text to be treated as data.
  * `onStatus` hears 'skipped' (switched off, no API key or nothing left to search for) or 'failed'.
  */
 
@@ -18,33 +20,45 @@ export const WEB_MAX_SEARCHES = 3;
 const MAX_REFS = 10;
 const MAX_QUERY_WORDS = 12;
 const QUOTE_MAX = 300;
+const TITLE_MAX = 200;
 const MIN_REDACT_LENGTH = 3;
 const FINDINGS_HEADER = 'Findings written by a search assistant from these pages; they may be wrong:';
-const SYSTEM_PROMPT = 'Search the web and write short, factual findings, each attributed to the page it came from. Use sources from the last 12 months. Give a page\'s publication date when the page states one. Do not speculate.';
+const SYSTEM_PROMPT = 'Always use the web_search tool before answering. Write short, factual findings, each attributed to the page it came from. Use sources from the last 12 months. Give a page\'s publication date when the page states one. Do not speculate.';
 
-const URLS = /\b(?:https?:\/\/|www\.)\S+/gi;
 const EMAILS = /[^\s@]+@[^\s@]+\.[^\s@]+/g;
+const URLS = /\b(?:https?:\/\/|www\.)\S+/gi;
+const KEY_SHAPED = /[\w-]{24,}/g;
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+const IPV4 = new RegExp(`\\b(?:${OCTET}\\.){3}${OCTET}\\b`, 'g');
 const PHONES = /\+\d[\d\s().-]{6,}\d|(?:\(\d{3}\)|\b\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
-const LONG_DIGITS = /\d{6,}/g;
+const LONG_DIGITS = /\p{Nd}{6,}/gu;
 
 export function webSearchEnabled(env = process.env) {
   return String(env.WEB_SEARCH_ENABLED ?? '').trim().toLowerCase() !== 'false';
 }
 
+function redactNames(text, redact) {
+  const names = redact.map(name => String(name ?? '').normalize('NFKC').trim()).filter(name => name.length >= MIN_REDACT_LENGTH);
+  if (!names.length) return text;
+  const pattern = names
+    .sort((a, b) => b.length - a.length)
+    .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  return text.replace(new RegExp(pattern, 'gi'), ' ');
+}
+
+// Emails, URLs, keys, addresses and phone numbers go before the redact strings: a redact string
+// that cut into one of them would leave the rest of it behind, unrecognisable to these patterns.
 export function sanitizeWebQuery(query, { redact = [] } = {}) {
-  let text = String(query ?? '').toWellFormed();
-  const names = redact.map(name => String(name ?? '').trim()).filter(name => name.length >= MIN_REDACT_LENGTH);
-  if (names.length) {
-    const pattern = names
-      .sort((a, b) => b.length - a.length)
-      .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join('|');
-    text = text.replace(new RegExp(pattern, 'gi'), ' ');
-  }
-  return text
-    .replace(URLS, ' ')
+  const text = String(query ?? '')
+    .toWellFormed()
+    .normalize('NFKC')
     .replace(EMAILS, ' ')
-    .replace(PHONES, ' ')
+    .replace(URLS, ' ')
+    .replace(KEY_SHAPED, token => (/\d/.test(token) ? ' ' : token))
+    .replace(IPV4, ' ')
+    .replace(PHONES, ' ');
+  return redactNames(text, redact)
     .replace(LONG_DIGITS, ' ')
     .split(/\s+/)
     .filter(Boolean)
@@ -56,7 +70,7 @@ function parseHttps(value) {
   if (typeof value !== 'string') return null;
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' ? url : null;
+    return url.protocol === 'https:' && !url.username && !url.password ? url : null;
   } catch {
     return null;
   }
@@ -89,7 +103,7 @@ function quotesByUrl(content) {
 function refsFrom(toolResults) {
   const refs = [];
   const seen = new Set();
-  for (const result of toolResults.flatMap(block => block.content)) {
+  for (const result of toolResults.flatMap(block => (Array.isArray(block.content) ? block.content : []))) {
     if (result?.type !== 'web_search_result') continue;
     const parsed = parseHttps(result.url);
     if (!parsed || seen.has(parsed.href)) continue;
@@ -97,7 +111,7 @@ function refsFrom(toolResults) {
     refs.push({
       type: 'web',
       url: parsed.href,
-      title: (typeof result.title === 'string' && withoutUrl(oneLine(result.title), parsed.href, parsed.hostname)) || parsed.hostname,
+      title: (typeof result.title === 'string' && cutText(withoutUrl(oneLine(result.title), parsed.href, parsed.hostname), TITLE_MAX).trimEnd()) || parsed.hostname,
       host: parsed.hostname,
       date: toIsoDate(result.page_age),
     });
@@ -171,19 +185,21 @@ export async function searchWeb(query, { signal: externalSignal, onStatus, redac
   }
 
   const toolResults = content.filter(block => block?.type === 'web_search_tool_result');
-  if (toolResults.some(block => !Array.isArray(block.content))) {
-    console.warn('[web-search] a search came back as an error:', cutText(JSON.stringify(toolResults.find(block => !Array.isArray(block.content)).content), 200));
-    onStatus?.('failed');
+  const refs = refsFrom(toolResults);
+  if (!refs.length) {
+    const errored = toolResults.find(block => !Array.isArray(block.content));
+    if (errored) {
+      console.warn('[web-search] a search came back as an error:', cutText(JSON.stringify(errored.content), 200));
+      onStatus?.('failed');
+    }
     return null;
   }
 
-  const refs = refsFrom(toolResults);
   const findings = content
     .filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => block.text)
     .join('')
     .trim();
-  if (!refs.length && !findings) return null;
 
   const quotes = quotesByUrl(content);
   const blocks = refs.map((ref) => {
