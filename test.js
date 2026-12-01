@@ -8584,6 +8584,126 @@ console.log('\n🔹 deep research: executor and coverage');
   }
 }
 
+console.log('\n🔹 deep research: interpreter contract');
+{
+  const SIX = ['confluence', 'slack', 'kb', 'jira', 'web', 'cases'];
+  const GENERIC = ['integration', 'setup', 'issue', 'error', 'help', 'problem'];
+  const promptLines = INTERPRETER_PROMPT.split('\n');
+  const enumSet = (field) => {
+    const line = promptLines.find(l => l.startsWith(`- \`${field}\``));
+    return line ? line.match(/\{([^}]*)\}/)[1].split(',').map(s => s.trim().replace(/"/g, '')) : null;
+  };
+
+  assert.deepEqual(enumSet('search_plan.sources[].name'), SIX, 'interpreter contract: the source name enum line names the original four and web and cases, and nothing else');
+  assert.deepEqual(enumSet('search_plan.sources[].priority'), ['high', 'medium', 'low'], 'interpreter contract: the priority enum is unchanged');
+  assert(INTERPRETER_PROMPT.includes('Always include confluence, jira, slack, and kb'), 'interpreter contract: the always-include sentence for the original four sources is kept verbatim');
+  assert(INTERPRETER_PROMPT.includes('Do not drop one because the question looks like policy or a how-to.'), 'interpreter contract: the rest of the always-include rule is kept');
+  assert(INTERPRETER_PROMPT.includes('third_parties') && INTERPRETER_PROMPT.includes('alt_query'), 'interpreter contract: the prompt defines third_parties and alt_query');
+
+  const rule = (needle) => promptLines.find(l => l.includes(needle)) ?? '';
+  const thirdPartyRule = rule('`entities.third_parties` lists');
+  assert(thirdPartyRule.includes('at most 4') && thirdPartyRule.includes('as the thing being connected to ServiceTitan') && thirdPartyRule.includes('American Home Shield') && thirdPartyRule.includes('Dispatch.me'), 'interpreter contract: third_parties are the products, companies and technologies being connected, at most 4, with examples');
+  assert(/NEVER the customer's own business/.test(thirdPartyRule) && /never a person/.test(thirdPartyRule) && /never a ServiceTitan feature/.test(thirdPartyRule) && thirdPartyRule.includes('[]'), 'interpreter contract: third_parties never hold the customer business, a person or a ServiceTitan feature, and are [] when none');
+
+  const webRule = rule('`web` query');
+  assert(webRule.includes('ServiceTitan') && /NEVER a customer, contact or tenant name/.test(webRule) && /id, email, phone number, URL or any number/.test(webRule) && /never the raw message/.test(webRule), 'interpreter contract: the web query rule bans customer data, ids, emails, phone numbers, URLs, numbers and the raw message');
+  const casesRule = rule('`cases` query');
+  assert(/2-3 distinctive keywords/.test(casesRule) && GENERIC.slice(0, 3).every(word => casesRule.includes(`"${word}"`)) && casesRule.includes('Dispatch.me'), 'interpreter contract: the cases query rule asks for 2-3 distinctive keywords, names the generic words to avoid and keeps a dotted name whole');
+  const altRule = rule('`alt_query` is optional');
+  assert(/slack, confluence, jira and cases/.test(altRule) && /never kb or web/.test(altRule) && altRule.includes('AHS') && altRule.includes('American Home Shield') && /Omit/.test(altRule), 'interpreter contract: alt_query is for slack, confluence, jira and cases only, with the alias example, and may be omitted');
+  assert(/also include web and cases/.test(rule('every plan you write')) && /search_plan is null, so there is no web or cases query/.test(rule('When question_confidence is low')) && INTERPRETER_PROMPT.includes('set search_plan to null'), 'interpreter contract: every written plan includes web and cases, and a low confidence plan is null so it has neither');
+
+  const examples = promptLines.filter(l => l.startsWith('Output: {')).map(l => JSON.parse(l.slice('Output: '.length)));
+  assert(examples.length === 5, 'interpreter contract: the prompt holds five examples that parse as JSON');
+  const planned = examples.filter(e => e.search_plan);
+  assert(planned.length === 4 && examples.filter(e => e.search_plan === null).length === 1 && examples.find(e => e.search_plan === null)?.question_confidence === 'low', 'interpreter contract: only the low confidence example has a null plan');
+  assert(examples.every(e => Array.isArray(e.entities?.third_parties) && e.entities.third_parties.length <= 4 && e.entities.third_parties.every(t => typeof t === 'string')), 'interpreter contract: every example carries third_parties as an array of at most four strings');
+  assert(planned.every(e => e.search_plan.sources.length === 6 && SIX.every(name => e.search_plan.sources.some(s => s.name === name))), 'interpreter contract: every example plan holds the six sources once each');
+  const queryOf = (e, name) => e.search_plan.sources.find(s => s.name === name)?.query ?? '';
+  const webQueries = planned.map(e => queryOf(e, 'web'));
+  assert(webQueries.every(q => q.split(/\s+/).length >= 3 && q.split(/\s+/).length <= 8 && !/\d|@|https?:|www\./i.test(q) && !/acme|sarah|tenant/i.test(q)), 'interpreter contract: every example web query is 3 to 8 keywords with no number, email, URL, customer or contact name');
+  assert(planned.every(e => queryOf(e, 'web') !== e.cleaned_question), 'interpreter contract: no example web query is the cleaned question');
+  const casesQueries = planned.map(e => queryOf(e, 'cases'));
+  assert(casesQueries.every(q => q.split(/\s+/).length >= 2 && q.split(/\s+/).length <= 3 && !q.toLowerCase().split(/\s+/).some(w => GENERIC.includes(w))), 'interpreter contract: every example cases query is 2 or 3 words and none is a generic word');
+  assert(planned.every(e => e.search_plan.sources.every(s => !('alt_query' in s) || (['slack', 'confluence', 'jira', 'cases'].includes(s.name) && typeof s.alt_query === 'string' && s.alt_query.trim() !== ''))), 'interpreter contract: alt_query appears only on slack, confluence, jira and cases, and is never empty');
+  const ahs = examples.find(e => /American Home Shield/.test(e.cleaned_question));
+  assert(ahs && ahs.entities.integration === null && ahs.entities.third_parties.join('|') === 'American Home Shield|AHS' && ahs.intent === 'integration-setup', 'interpreter contract: the third party example names American Home Shield and AHS and no closed-list integration');
+  assert(ahs && queryOf(ahs, 'web') === 'American Home Shield Dispatch.me ServiceTitan integration' && queryOf(ahs, 'cases') === 'American Home Shield' && ahs.search_plan.sources.some(s => s.name === 'cases' && s.alt_query === 'AHS') && ahs.search_plan.sources.some(s => s.name === 'slack' && s.alt_query === 'AHS'), 'interpreter contract: the third party example writes vendor keywords for web, distinctive keywords for cases and alias queries');
+  assert(JSON.stringify(examples).includes('"integration":"Zapier"') && examples.every(e => ['Zapier', 'Angi', 'RwG', 'ServiceChannel', 'Thumbtack', 'Procore', 'Chat-to-Text', null].includes(e.entities.integration)), 'interpreter contract: the examples still use the closed integration list');
+
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  const answering = (text) => async (url, opts) => {
+    if (typeof url === 'string' && url.includes('truefoundry.cloud')) {
+      return new Response(JSON.stringify({ content: [{ type: 'text', text }], stop_reason: 'end_turn' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return realFetch(url, opts);
+  };
+  try {
+    process.env.ANTHROPIC_API_KEY = 'test';
+    console.warn = () => {};
+
+    const answered = {
+      cleaned_question: 'How to connect American Home Shield to ServiceTitan',
+      intent: 'integration-setup',
+      entities: { integration: null, third_parties: ['American Home Shield', 'AHS'], error_code: null, tenant_id: null, customer_mentioned: false, symptom: null },
+      question_confidence: 'high',
+      clarifying_question: null,
+      search_plan: {
+        sources: [
+          { name: 'confluence', priority: 'high', query: 'American Home Shield integration', alt_query: 'AHS' },
+          { name: 'web', priority: 'medium', query: 'American Home Shield Dispatch.me ServiceTitan integration' },
+          { name: 'cases', priority: 'high', query: 'American Home Shield', alt_query: 'AHS' },
+        ],
+        rationale: 'r',
+      },
+    };
+    globalThis.fetch = answering(JSON.stringify(answered));
+    const through = await runInterpreter('How can I connect American Home Shield to ServiceTitan');
+    assert.deepEqual(through, answered, 'interpreter contract: an answer with web, cases, third_parties and alt_query flows through runInterpreter unchanged');
+
+    let attempts = 0;
+    globalThis.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('truefoundry.cloud')) {
+        attempts++;
+        return new Response('boom', { status: 503 });
+      }
+      return realFetch(url, opts);
+    };
+    const failedTwice = await runInterpreter('it is broken');
+    assert(attempts === 2 && failedTwice.search_plan === null && failedTwice.question_confidence === 'low' && failedTwice.intent === 'unclear', 'interpreter contract: two failed attempts return the fallback with no search plan');
+    assert(Array.isArray(failedTwice.entities.third_parties) && failedTwice.entities.third_parties.length === 0 && failedTwice.entities.integration === null && failedTwice.entities.customer_mentioned === false, 'interpreter contract: the fallback carries third_parties as an empty array beside the existing entities');
+    assert(Object.isFrozen(failedTwice) && Object.keys(failedTwice.entities).sort().join(',') === 'customer_mentioned,error_code,integration,symptom,tenant_id,third_parties', 'interpreter contract: the fallback stays frozen and its entities hold exactly the six keys');
+
+    globalThis.fetch = answering('{"cleaned_question":"","intent":"unclear","entities":{"integration":null,"third_parties":[],"error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":null},"question_confidence":"low","clarifying_question":"Which one?","search_plan":null}');
+    const vague = await runInterpreter('it does not work');
+    assert(vague.question_confidence === 'low' && vague.search_plan === null && vague.entities.third_parties.length === 0, 'interpreter contract: a low confidence answer keeps a null plan, so no web or cases source can exist');
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+
+  const runnerText = await readFile(new URL('./scripts/run-interpreter-fixtures.js', import.meta.url), 'utf-8');
+  const { fixtures: interpreterFixtures } = JSON.parse(await readFile(new URL('./test/fixtures/interpreter-queries.json', import.meta.url), 'utf-8'));
+  assert(Array.isArray(interpreterFixtures) && interpreterFixtures.length === 16 && new Set(interpreterFixtures.map(f => f.id)).size === 16, 'interpreter contract: the fixture file parses and holds 16 fixtures with distinct ids');
+  assert(interpreterFixtures.every(f => typeof f.id === 'string' && f.id !== '' && typeof f.input === 'string' && f.input.trim() !== '' && f.expected && typeof f.expected === 'object' && Object.keys(f.expected).length > 0), 'interpreter contract: every fixture has the id, input and expected the runner reads');
+  const expectedKeys = new Set(interpreterFixtures.flatMap(f => Object.keys(f.expected)));
+  assert([...expectedKeys].every(key => runnerText.includes(`expected.${key}`)), 'interpreter contract: the runner reads every expectation key that a fixture uses');
+  assert(runnerText.includes('third_parties_include_any') && runnerText.includes('web_query_excludes') && runnerText.includes('search_plan_must_include'), 'interpreter contract: the runner has the two new checks beside search_plan_must_include');
+
+  const fixture = (id) => interpreterFixtures.find(f => f.id === id);
+  assert(fixture('third-party-ahs')?.input === 'How can I connect American Home Shield to ServiceTitan', 'interpreter contract: the third party fixture asks how to connect American Home Shield');
+  assert.deepEqual(fixture('third-party-ahs')?.expected, { third_parties_include_any: ['American Home Shield', 'AHS'], search_plan_must_include: ['web', 'cases', 'confluence'] }, 'interpreter contract: the third party fixture expects the vendor in third_parties and web, cases and confluence in the plan');
+  assert(/Acme Plumbing/.test(fixture('customer-name-web-query')?.input ?? '') && /Zapier/.test(fixture('customer-name-web-query')?.input ?? ''), 'interpreter contract: the customer name fixture names a customer and Zapier');
+  assert.deepEqual(fixture('customer-name-web-query')?.expected, { web_query_excludes: ['Acme'], search_plan_must_include: ['web', 'cases'] }, 'interpreter contract: the customer name fixture expects no customer name in the web query and web and cases in the plan');
+  assert(fixture('vague-3')?.input === 'it doesn\'t work', 'interpreter contract: the third vague fixture is a message with no anchor');
+  assert.deepEqual(fixture('vague-3')?.expected, fixture('vague-1').expected, 'interpreter contract: the third vague fixture asserts a low confidence, a clarifying question and a null plan like the other two');
+  assert(fixture('vague-1').expected.question_confidence === 'low' && fixture('vague-1').expected.search_plan_is_null === true, 'interpreter contract: the vague fixtures assert low confidence and a null plan');
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

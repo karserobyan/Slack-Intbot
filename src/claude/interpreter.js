@@ -17,7 +17,7 @@ function getAnthropicClient() {
 const FALLBACK = Object.freeze({
   cleaned_question: '',
   intent: 'unclear',
-  entities: { integration: null, error_code: null, tenant_id: null, customer_mentioned: false, symptom: null },
+  entities: { integration: null, third_parties: [], error_code: null, tenant_id: null, customer_mentioned: false, symptom: null },
   question_confidence: 'low',
   clarifying_question: 'I had trouble understanding the question — can you rephrase it with the integration name and what specifically is going wrong?',
   search_plan: null,

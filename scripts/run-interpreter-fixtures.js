@@ -128,6 +128,26 @@ function verifyFixture(actual, expected) {
     }
   }
 
+  if (Array.isArray(expected.third_parties_include_any)) {
+    const named = Array.isArray(actual.entities?.third_parties) ? actual.entities.third_parties.map(item => String(item).toLowerCase()) : [];
+    results.push(check(
+      `entities.third_parties includes any of [${expected.third_parties_include_any.join(', ')}]`,
+      expected.third_parties_include_any.some(needle => named.some(item => item.includes(needle.toLowerCase()))),
+      `actual third_parties: ${JSON.stringify(actual.entities?.third_parties)}`,
+    ));
+  }
+
+  if (Array.isArray(expected.web_query_excludes)) {
+    const webQuery = String((actual.search_plan?.sources ?? []).find(s => s.name === 'web')?.query ?? '');
+    for (const forbidden of expected.web_query_excludes) {
+      results.push(check(
+        `web query omits "${forbidden}"`,
+        !webQuery.toLowerCase().includes(forbidden.toLowerCase()),
+        `actual web query: ${JSON.stringify(webQuery)}`,
+      ));
+    }
+  }
+
   if (Array.isArray(expected.cleaned_question_must_omit)) {
     const cleaned = String(actual.cleaned_question ?? '');
     for (const forbidden of expected.cleaned_question_must_omit) {
