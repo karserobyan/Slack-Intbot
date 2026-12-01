@@ -7,7 +7,9 @@
  * with no ref are dropped: they would be the model's memory presented as web evidence. One errored search
  * next to a good result keeps the result. The query is sanitised before it leaves, and everything that
  * comes back is third-party text to be treated as data.
- * `onStatus` hears 'skipped' (switched off, no API key or nothing left to search for) or 'failed'.
+ * `onStatus` hears 'skipped' (switched off, no API key or nothing left to search for) or 'failed' (the
+ * request failed, or no usable result came back because a search errored, the model never searched, or the
+ * turn paused). An empty result list is no results, with no status.
  */
 
 import { messagesUrl, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
@@ -178,6 +180,10 @@ export async function searchWeb(query, { signal: externalSignal, onStatus, redac
     const errored = toolResults.find(block => !Array.isArray(block.content));
     if (errored) {
       console.warn('[web-search] a search came back as an error:', cutText(JSON.stringify(errored.content), 200));
+      onStatus?.('failed');
+    } else if (!toolResults.length || data.stop_reason === 'pause_turn') {
+      // The search is not forced, so a reply with no result list means the web was never searched.
+      console.warn('[web-search] the reply has no completed search');
       onStatus?.('failed');
     }
     return null;

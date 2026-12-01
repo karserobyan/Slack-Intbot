@@ -8,7 +8,8 @@
  * Unless `deep` is false, the top few articles are also read from their .md form on
  * help.servicetitan.com: its front matter `updated` date replaces page_age and its text goes into the
  * block. An article that cannot be read leaves its ref with the title only.
- * `onStatus` hears 'skipped' (no API key) or 'failed' (the search itself failed).
+ * `onStatus` hears 'skipped' (no API key) or 'failed' (the search itself failed, including a reply with no
+ * result list or an error object in its place). An empty result list is no results, with no status.
  */
 
 import { messagesUrl, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
@@ -161,7 +162,13 @@ export async function searchKnowledgeBase(query, { signal: externalSignal, deep 
 
   try {
     const toolResult = (data?.content ?? []).find((b) => b.type === 'web_search_tool_result');
-    const results = Array.isArray(toolResult?.content) ? toolResult.content : [];
+    // tool_choice forces the search, so a missing result or an error object is a failed search, not no results.
+    if (!Array.isArray(toolResult?.content)) {
+      console.warn('[kb-search] the search returned no result list');
+      onStatus?.('failed');
+      return null;
+    }
+    const results = toolResult.content;
     const webResults = results.filter((r) => r?.type === 'web_search_result' && !isSiteRoot(r.url));
 
     if (webResults.length === 0) {

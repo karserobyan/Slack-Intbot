@@ -24,9 +24,9 @@ const FALLBACK = Object.freeze({
 });
 
 function buildUserMessage(rawQuery, threadHistory) {
-  if (!threadHistory || threadHistory.length === 0) return rawQuery;
+  if (!threadHistory || threadHistory.length === 0) return String(rawQuery).toWellFormed();
   const historyText = threadHistory.map(t => `${t.role.toUpperCase()}: ${t.content}`).join('\n');
-  return `[PRIOR THREAD HISTORY]\n${historyText}\n[/PRIOR THREAD HISTORY]\n\nCURRENT MESSAGE: ${rawQuery}`;
+  return `[PRIOR THREAD HISTORY]\n${historyText}\n[/PRIOR THREAD HISTORY]\n\nCURRENT MESSAGE: ${rawQuery}`.toWellFormed();
 }
 
 async function callOnce(userMessage, externalSignal) {

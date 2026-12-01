@@ -11,6 +11,7 @@ import { applyGrounding, evidenceWords } from './grounding.js';
 import { SOURCE_CAPS, mergeSearchResults, applyResearchBudget, refKey } from './research.js';
 import { assessFreshness } from './freshness.js';
 import { describeCoverage, applyEvidenceCaps } from './coverage.js';
+import { mentionsExternalEvidence } from './external-claims.js';
 
 const HARD_CAP_MS = 60000;
 const ROUND2_LATEST_START_MS = 25000;
@@ -18,12 +19,6 @@ const RETRY_LATEST_START_MS = 40000;
 const ROUND2_SOURCES = new Set(['slack', 'confluence', 'jira', 'kb', 'cases']);
 const ROUND2_MAX_SOURCES = 3;
 const KB_AUTO_SAVE_MAX = 5;
-const REPLY_RESEARCH_PATTERNS = [
-  /\bpast (support )?cases?\b/i,
-  /\bcase\s*#?\s*\d{6,}\b/i,
-  /\bbased on past support cases\b/i,
-  /ServiceTitan has not verified/i,
-];
 const GENERIC_CLARIFYING_QUESTION = 'Could you add a bit more detail about which integration this is and what you are seeing?';
 
 const FALLBACK_REASON = 'Not enough detail to answer yet. Name the integration and what you are seeing.';
@@ -91,13 +86,14 @@ function foundRefs(searchResults, names, keyOf) {
 
 const DATED_REF_FIELDS = { slack_refs: ['slack'], atlassian_refs: ['confluence', 'jira'], kb_refs: ['kb'] };
 
+const isPlainRef = (ref) => ref !== null && typeof ref === 'object' && !Array.isArray(ref);
+
 // A date the model wrote is never trusted: every cited ref takes its date from the ref the search found.
 export function attachCitedDates(answer, searchResults) {
   for (const [field, names] of Object.entries(DATED_REF_FIELDS)) {
     if (!Array.isArray(answer[field])) continue;
     const found = foundRefs(searchResults, names, urlOf);
-    answer[field] = answer[field].map((ref) => {
-      if (!ref || typeof ref !== 'object') return ref;
+    answer[field] = answer[field].filter(isPlainRef).map((ref) => {
       const rest = { ...ref };
       delete rest.date;
       const date = found.get(ref.url)?.date;
@@ -109,7 +105,7 @@ export function attachCitedDates(answer, searchResults) {
     const found = foundRefs(searchResults, [name], keyOf);
     const kept = new Map();
     for (const ref of listOf(answer[field])) {
-      const key = ref && typeof ref === 'object' ? keyOf(ref) : '';
+      const key = isPlainRef(ref) ? keyOf(ref) : '';
       if (found.has(key) && !kept.has(key)) kept.set(key, found.get(key));
     }
     answer[field] = [...kept.values()];
@@ -149,30 +145,6 @@ function withWebRedaction(plan, tenantId) {
     ...plan,
     sources: plan.sources.map((source) => (source.name === 'web' ? { ...source, redact } : source)),
   };
-}
-
-function hostOf(ref) {
-  const host = ref?.host || (URL.canParse(ref?.url) ? new URL(ref.url).hostname : '');
-  return String(host).toLowerCase().replace(/^www\./, '');
-}
-
-// ServiceTitan's own sites are not web claims, and help.servicetitan.com belongs in a draft.
-function isServiceTitanHost(host) {
-  return host === 'servicetitan.com' || host.endsWith('.servicetitan.com');
-}
-
-function mentionsHost(lower, host) {
-  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![a-z0-9.-])(?:www\\.)?${escaped}(?![a-z0-9-])`).test(lower);
-}
-
-function draftCitesResearch(text, webRefs) {
-  if (REPLY_RESEARCH_PATTERNS.some((pattern) => pattern.test(text))) return true;
-  const lower = text.toLowerCase();
-  return listOf(webRefs).some((ref) => {
-    const host = hostOf(ref);
-    return host !== '' && !isServiceTitanHost(host) && mentionsHost(lower, host);
-  });
 }
 
 function stripRetiredAndNonModelFields(resolver) {
@@ -326,7 +298,10 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
     attachCitedDates(answer, searchResults);
     answer._freshness = assessFreshness(citedRefs(answer));
     answer._coverage = describeCoverage(status, searchResults);
-    applyGrounding(answer, evidenceWords(searchResults, teamKnowledge, threadHistory));
+    // The refs the discarded answer cited no longer describe what the card says.
+    if (applyGrounding(answer, evidenceWords(searchResults, teamKnowledge, threadHistory))) {
+      answer._freshness = assessFreshness([]);
+    }
     applyEvidenceCaps(answer);
 
     const handoffContext = [rawQuery, interp.cleaned_question, answer.issue_title, answer.diagnosis, answer.integration_type].filter(Boolean).join('\n');
@@ -345,7 +320,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
         timings.reply = Date.now() - tReply;
         const draft = reply?.customer_message;
         if (typeof draft === 'string' && draft.trim()) {
-          if (draftCitesResearch(draft, answer.web_refs)) {
+          if (mentionsExternalEvidence(draft, answer.web_refs)) {
             console.warn('[pipeline] customer draft dropped: references past cases or web claims');
           } else {
             answer.customer_message = draft;

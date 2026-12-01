@@ -86,7 +86,7 @@ export function buildCasesStatement(query) {
   const statement = [
     `SELECT ${SELECT_LIST}`,
     'FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES',
-    `WHERE ${['NOT IS_DELETED', ...terms.map(() => TERM_MATCH)].join(' AND ')}`,
+    `WHERE ${['NOT COALESCE(IS_DELETED, FALSE)', ...terms.map(() => TERM_MATCH)].join(' AND ')}`,
     'ORDER BY CASE_WHEN DESC NULLS LAST',
     `LIMIT ${MAX_ROWS}`,
   ].join(' ');

@@ -913,7 +913,7 @@ assert(
 );
 assert(guideSections[1].startsWith('*Answer*\nAPI access is off for this tenant.'), 'guide: the answer paragraph is on the card, not hidden behind a button');
 assert(guideSections[1].includes('<https://help.servicetitan.com/zapier-setup|Setting up Zapier with ServiceTitan>'), 'guide: the answer keeps its cited sentence with the link');
-assert(guideSections[1].replace('*Answer*\n', '').split(/(?<=[.!?])\s+(?=[A-Z<])/).length <= 3, 'guide: the answer is at most 3 sentences');
+assert(guideSections[1].replace('*Answer*\n', '').split(/(?<=[.!?])\s+(?=[A-Z<])/).length <= 4, 'guide: the answer is at most 4 sentences');
 
 // Regression 2026-12-01: an uncited first help-center hit must never become "Start here", and the answer must stay visible.
 const ahsDiagnosis = "I couldn't find setup instructions for connecting American Home Shield to ServiceTitan. The only AHS material in the research is two Slack threads where a tenant's AHS warranty alerts feed a call-booking workflow, and the snippets don't include setup steps. The help-center hits are for other integrations (Trane/American Standard, Home Depot, SmartAC.com), so I can't carry their steps over to AHS. According to the threads in #ask-integrations, AHS appears in this context only as a call-booking workflow.";
@@ -947,7 +947,7 @@ assert(cardSections(integrationSetupCard)[0].startsWith('*Start here*'), 'integr
 const answerCard = buildResponseBlocks({ ...intentBase, _intent: 'troubleshooting' });
 const answerText = cardSections(answerCard).find(t => t.startsWith('*Answer*\n'));
 assert(answerText !== undefined, 'answer: an *Answer* section is shown');
-assert(answerText.replace('*Answer*\n', '').split(/(?<=[.!?])\s+(?=[A-Z<])/).length <= 3, 'answer: at most 3 sentences');
+assert(answerText.replace('*Answer*\n', '').split(/(?<=[.!?])\s+(?=[A-Z<])/).length <= 4, 'answer: at most 4 sentences');
 assert(answerText.includes('<https://help.servicetitan.com/zapier-setup|Setting up Zapier with ServiceTitan>'), 'answer: the cited guide sentence is kept and linked');
 assert(answerText.startsWith('*Answer*\nAPI access is off for this tenant.'), 'answer: the lead sentence comes first');
 assert(cardSections(answerCard).some(t => t.startsWith('*Next steps*\n')), 'answer: a *Next steps* section');
@@ -962,13 +962,13 @@ const leadSentences = (text) => text.split(/(?<=[.!?])\s+(?=[A-Z<])/);
 const kbLink = '<https://help.servicetitan.com/zapier-setup|Setting up Zapier with ServiceTitan>';
 const midCited = answerLead('Zapier uses the API. API access must be on. According to the help center article Setting up Zapier with ServiceTitan, enable it first. The toggle resets after migration. Ask the customer to retry.');
 assert(midCited.includes(kbLink), 'answer: a citation in sentence 3 of 5 keeps its link');
-assert(leadSentences(midCited).length <= 3, 'answer: a mid-paragraph citation still gives at most 3 sentences');
-assert(!midCited.includes('Ask the customer to retry'), 'answer: the cited sentence replaces the last sentence');
+assert(leadSentences(midCited).length <= 4, 'answer: a mid-paragraph citation still gives at most 4 sentences');
+assert(!midCited.includes('The toggle resets after migration') && midCited.includes('Ask the customer to retry'), 'answer: a citation inside the first three sentences leaves the last sentence as the fourth');
 const earlyCited = answerLead('According to Setting up Zapier with ServiceTitan, API access must be on. Zapier uses the API. The toggle is in admin. It resets after migration. Ask the customer to retry.');
 assert(earlyCited.includes(kbLink), 'answer: a citation in sentence 1 is still shown');
-assert(leadSentences(earlyCited).at(-1) === 'Ask the customer to retry.', 'answer: with an early citation the third kept sentence is the last one');
+assert(leadSentences(earlyCited).at(-1) === 'Ask the customer to retry.', 'answer: with an early citation the fourth kept sentence is the last one');
 const uncited = answerLead('Zapier uses the API. API access must be on. The toggle is in admin. It resets after migration. Ask the customer to retry.');
-assert(leadSentences(uncited).at(-1) === 'Ask the customer to retry.' && leadSentences(uncited).length === 3, 'answer: with no citation the last sentence is kept');
+assert(leadSentences(uncited).at(-1) === 'Ask the customer to retry.' && leadSentences(uncited).length === 4, 'answer: with no citation the last sentence is kept');
 const twoCited = answerLead('Zapier uses the API. API access must be on. The toggle is in admin. See Setting up Zapier with ServiceTitan for the toggle. Ask #ask-integrations if Zapier with ServiceTitan still fails.');
 assert(twoCited.includes(kbLink) && !twoCited.includes('Ask '), 'answer: with two later citations the first one is kept');
 
@@ -1011,7 +1011,7 @@ const shortSteps = [
 const nothingCutGuide = buildResponseBlocks({ ...intentBase, _intent: 'how-to', diagnosis: '', steps: shortSteps });
 assert(!cardActionIds(nothingCutGuide).includes('view_full_steps_modal'), 'buttons: no Full steps on a guide card when nothing was cut');
 assert(!cardActionIds(nothingCutGuide).includes('view_draft_modal'), 'buttons: no Draft when no other team is needed');
-assert(cardActionIds(buildResponseBlocks({ ...intentBase, _intent: 'how-to', steps: shortSteps })).includes('view_full_steps_modal'), 'buttons: Full steps on a guide card when the answer was cut to 3 sentences');
+assert(cardActionIds(buildResponseBlocks({ ...intentBase, _intent: 'how-to', steps: shortSteps })).includes('view_full_steps_modal'), 'buttons: Full steps on a guide card when the answer was cut to 4 sentences');
 const shortGuide = buildResponseBlocks({ ...intentBase, _intent: 'how-to', diagnosis: 'API access must stay on for Zapier. See Setting up Zapier with ServiceTitan.', steps: shortSteps });
 assert(!cardActionIds(shortGuide).includes('view_full_steps_modal'), 'buttons: no Full steps on a guide card whose answer and steps fit in full');
 assert(cardSections(shortGuide).length === 3 && cardSections(shortGuide)[1].startsWith('*Answer*\n'), 'guide: a short answer is shown in full between Start here and the steps');
@@ -7778,7 +7778,7 @@ console.log('\n🔹 deep research: past cases');
     const valuesOf = bindings => Object.values(bindings).map(binding => binding.value);
 
     const one = buildCasesStatement('zapier');
-    assert(one.statement === `SELECT ${SELECT_LIST} FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES WHERE NOT IS_DELETED AND ${MATCH} ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20`, 'past cases: the statement is the ten columns from the support-case view, not deleted, one match group per term, newest first with undated cases last, limit 20');
+    assert(one.statement === `SELECT ${SELECT_LIST} FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES WHERE NOT COALESCE(IS_DELETED, FALSE) AND ${MATCH} ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20`, 'past cases: the statement is the ten columns from the support-case view, not deleted, one match group per term, newest first with undated cases last, limit 20');
     assert(one.statement.endsWith(' ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20') && buildCasesStatement('alpha bravo').statement.endsWith(' ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20'), 'past cases: undated cases sort last, because Snowflake sorts NULL first on DESC');
     assert(String.raw`ESCAPE '\\'`.length === 11 && one.statement.split(String.raw`ESCAPE '\\'`).length === 5, 'past cases: every ILIKE names a backslash as its escape character, doubled in the SQL text because a SQL string literal reads one backslash from two');
 
@@ -9879,7 +9879,7 @@ console.log('\n🔹 deep research: card');
       assert(!ctxTexts(buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: 'x' }))).some(t => t.startsWith('Searched:')), 'handoff: a non-array coverage adds no Searched line');
       assert(!ctxTexts(buildResponseBlocks({ ...guideBase, _coverage: SEARCHED_COVERAGE })).some(t => t.startsWith('Searched:')), 'a normal answer never shows the Searched line');
       assert(!ctxTexts(buildResponseBlocks({ ...legacyBase, _coverage: SEARCHED_COVERAGE })).some(t => t.startsWith('Searched:')), 'a normal legacy answer never shows the Searched line');
-      assert(!ctxTexts(buildThreadReplyBlocks(handoffBase({ _coverage: SEARCHED_COVERAGE }))).some(t => t.startsWith('Searched:')), 'a thread reply has no Searched line');
+      assert(ctxTexts(buildThreadReplyBlocks(handoffBase({ _coverage: SEARCHED_COVERAGE }))).includes(SEARCHED_LINE), 'a thread reply for an honest handoff shows the Searched line');
 
       const hostile = buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: [{ source: 'slack', label: '<!channel> & <@U1>', status: 'ok', count: 2 }] }));
       const hostileLine = ctxTexts(hostile).find(t => t.startsWith('Searched:'));
@@ -10640,6 +10640,24 @@ console.log('\n🔹 deep research: docs and env');
   assert(!skill.includes('Opus, adaptive thinking, or streaming') && /INTBOT_EFFORT/.test(skill), 'docs: SKILL.md no longer forbids adaptive thinking and names INTBOT_EFFORT');
   assert(!appReference.includes('max_tokens 4096') && !appReference.includes('max_tokens 128)') && appReference.includes('`reasoningOptions`') && appReference.includes('`EFFORT_VALUES`'), 'docs: APP-REFERENCE has the current max_tokens values and the anthropic-config exports');
 
+  const offRule = '`off` omits both fields; use it if the gateway or a model override rejects them';
+  for (const [label, text] of [['the README INTBOT_EFFORT row', effortRow(envTable)], ['the APP-REFERENCE INTBOT_EFFORT row', effortRow(appReference)], ['the overview Reasoning budget section', reasoning], ['SKILL.md', skill]]) {
+    assert(text.includes(offRule), `docs: ${label} says INTBOT_EFFORT=off omits both fields`);
+  }
+  assert(envExample.includes('# the gateway. off omits both fields; use it if the gateway or a model override rejects them.'), 'docs: .env.example says INTBOT_EFFORT=off omits both fields');
+  const configRow = appReference.split('\n').find((line) => line.startsWith('| `src/claude/anthropic-config.js` |')) ?? '';
+  assert(configRow.includes(offRule), 'docs: the APP-REFERENCE anthropic-config row names the off switch');
+  assert(!overview.includes('cut to at most 3 sentences') && !overview.includes('the answer was cut to 3 sentences'), 'docs: the overview no longer says the card answer is cut to 3 sentences');
+  assert(overview.includes('the first three sentences of the research text plus the first later sentence that links a source') && overview.includes('4 sentences or fewer is shown whole'), 'docs: the overview says the card shows three sentences plus the citing one');
+  assert(skill.includes('first three diagnosis sentences plus the first later sentence that links a source') && appReference.includes('first three diagnosis sentences plus the first later sentence that links a source'), 'docs: SKILL.md and APP-REFERENCE give the card sentence count');
+  for (const [label, text] of [['the overview', overview], ['SKILL.md', skill], ['APP-REFERENCE', appReference]]) {
+    assert(text.includes('nominations are skipped for web or case evidence'), `docs: ${label} says nominations are skipped for web or case evidence`);
+  }
+  assert(appReference.includes('| `src/claude/external-claims.js` |') && appReference.includes('`mentionsExternalEvidence`') && !appReference.includes('draftCitesResearch') && !overview.includes('draftCitesResearch') && !skill.includes('draftCitesResearch'), 'docs: the external-evidence guard is documented under its new module');
+  const webStatus = between(overview, '- **Status:** `skipped` (switched off', '### Past support cases');
+  assert(webStatus.includes('the model answered without searching') && webStatus.includes('`pause_turn`'), 'docs: the overview counts an open-web reply with no search, or a paused turn, as failed');
+  assert(overview.includes('`too_many_requests`') && appReference.includes('a reply with no result list or an error object in its place reports `failed`'), 'docs: a help-center reply with no result list or an error object is documented as failed');
+  assert(/no-match reply/.test(between(overview, '### Follow-ups', '### Progress placeholder')), 'docs: the overview says a no-match thread reply shows the Searched line');
   assert(!spec.includes('Nothing here is built yet') && /approved by the owner on 2026-12-01/.test(spec) && spec.includes('Implementation notes (2026-12-02)'), 'docs: the design spec status line and implementation notes are current');
   assert(smokeKbScript.includes('...reasoningOptions()') && smokeKbScript.includes('max_tokens: 2048') && smokeKbScript.includes('reasoningOptions } from'), 'docs: the help-center smoke script sends the production reasoning options and max_tokens');
 }
@@ -10668,7 +10686,7 @@ console.log('\n🔹 deep research: reasoning budget');
     assert(reasoningOptions({ INTBOT_EFFORT: 'high' }).output_config.effort === 'high', 'reasoning: INTBOT_EFFORT=high gives high');
     assert(reasoningOptions({ INTBOT_EFFORT: ' Medium ' }).output_config.effort === 'medium', 'reasoning: INTBOT_EFFORT is trimmed and lowercased (" Medium " gives medium)');
     assert(reasoningOptions({ INTBOT_EFFORT: 'LOW' }).output_config.effort === 'low', 'reasoning: INTBOT_EFFORT=LOW gives low');
-    for (const bad of ['off', '', '   ', 'banana', 'none', 'max', undefined]) {
+    for (const bad of ['', '   ', 'banana', 'none', 'max', undefined]) {
       assert(reasoningOptions({ INTBOT_EFFORT: bad }).output_config.effort === 'low', `reasoning: INTBOT_EFFORT=${JSON.stringify(bad)} falls back to low`);
     }
     assert(reasoningOptions({ INTBOT_EFFORT: 'high' }).thinking.type === 'adaptive', 'reasoning: thinking stays adaptive at every effort');
@@ -10795,6 +10813,346 @@ console.log('\n🔹 deep research: reasoning budget');
     else process.env.INTBOT_EFFORT = savedEffort;
   }
 }
+
+console.log('\n🔹 deep research: card keeps the who-to-ask sentence');
+{
+  const lead = (diagnosis, extra = {}) => cardSections(buildResponseBlocks({ ...intentBase, _intent: 'troubleshooting', diagnosis, ...extra }))
+    .find(t => t.startsWith('*Answer*\n')).replace('*Answer*\n', '');
+  const split = (text) => text.split(/(?<=[.!?])\s+(?=[A-Z<])/);
+  const link = '<https://help.servicetitan.com/zapier-setup|Setting up Zapier with ServiceTitan>';
+  const six = 'ServiceTitan has no native Kickserv integration. Zapier can move jobs between them. The integrations team owns Zapier setups. The toggle resets after migration. According to Setting up Zapier with ServiceTitan, enable API access first. Retry later.';
+  const shown = lead(six);
+  assert(split(shown).length === 4, `card: three leading sentences plus the citing sentence (got ${split(shown).length})`);
+  assert(shown.includes('The integrations team owns Zapier setups.'), 'card: the third sentence, who to ask, stays on the card');
+  assert(shown.includes(link) && !shown.includes('The toggle resets') && !shown.includes('Retry later'), 'card: the first later citing sentence is the fourth, the rest is cut');
+  assert(cardActionIds(buildResponseBlocks({ ...intentBase, _intent: 'troubleshooting', diagnosis: six, steps: [] })).includes('view_full_steps_modal'), 'card: Full steps when the answer was cut to four sentences');
+
+  const four = 'API access is off. Zapier needs it. Ask the integrations team. It resets after a tenant migration.';
+  assert(lead(four) === four, 'card: a diagnosis of four sentences is shown whole');
+  const shortSteps = [{ num: 1, title: 'Toggle API access', detail: 'Turn on Zapier API access.', tag: 'backend' }];
+  assert(!cardActionIds(buildResponseBlocks({ ...intentBase, _intent: 'policy', diagnosis: four, steps: shortSteps })).includes('view_full_steps_modal'), 'card: no Full steps when a four-sentence answer and its steps fit');
+
+  const uncited = lead('One here. Two here. Three here. Four here. Five here. Six here.');
+  assert(uncited === 'One here. Two here. Three here. Six here.', 'card: with no citation the three leading sentences and the last are shown');
+
+  const long = Array.from({ length: 4 }, (_, i) => `Sentence ${i + 1} ${'x'.repeat(1000)}.`).join(' ');
+  const longCard = buildResponseBlocks({ ...intentBase, _intent: 'troubleshooting', diagnosis: long, steps: shortSteps });
+  const longText = cardSections(longCard).find(t => t.startsWith('*Answer*\n'));
+  assert(longText.length <= 3000, `card: a long four-sentence answer stays under 3,000 characters (got ${longText.length})`);
+  assert(cardActionIds(longCard).includes('view_full_steps_modal'), 'card: Full steps when the answer hit the section length limit');
+}
+
+console.log('\n🔹 deep research: failed-not-empty search statuses');
+{
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  const savedWeb = process.env.WEB_SEARCH_ENABLED;
+  try {
+    const warned = [];
+    console.warn = (...args) => { warned.push(args.map(String).join(' ')); };
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    delete process.env.WEB_SEARCH_ENABLED;
+    const secret = 'SECRET-RESPONSE-TEXT';
+    let reply;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('truefoundry.cloud')) return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response('', { status: 404 });
+    };
+    const said = (text) => ({ type: 'text', text });
+    const searchUse = { type: 'server_tool_use', id: 's1', name: 'web_search', input: { query: 'q' } };
+    const errorResult = (code) => ({ type: 'web_search_tool_result', tool_use_id: 's1', content: { type: 'web_search_tool_result_error', error_code: code } });
+    const listResult = (results) => ({ type: 'web_search_tool_result', tool_use_id: 's1', content: results });
+    const hit = (path, url = `https://community.example.org/${path}`) => ({ type: 'web_search_result', title: path, url, page_age: null });
+    const statusOf = async (search, content, stop = 'end_turn') => {
+      reply = { content, stop_reason: stop };
+      const log = [];
+      warned.length = 0;
+      const result = await search('zapier webhook', { onStatus: (s) => log.push(s), deep: false });
+      return { result, status: log.join() };
+    };
+
+    for (const [label, content, stop] of [
+      ['the model answered without searching', [said(`${secret} from memory`)], 'end_turn'],
+      ['an empty reply', [], 'end_turn'],
+      ['pause_turn with no result', [searchUse], 'pause_turn'],
+      ['pause_turn with an empty result list', [searchUse, listResult([]), said(secret)], 'pause_turn'],
+    ]) {
+      const { result, status } = await statusOf(searchWeb, content, stop);
+      assert(result === null && status === 'failed', `open web: ${label} reports failed (got ${status || 'no status'})`);
+      assert(warned.length === 1 && !warned[0].includes(secret), `open web: ${label} logs one warning with no response text`);
+    }
+    const emptyList = await statusOf(searchWeb, [searchUse, listResult([]), said('nothing found')]);
+    assert(emptyList.result === null && emptyList.status === '', 'open web: an empty result list stays no results, with no status');
+    const partial = await statusOf(searchWeb, [listResult([hit('good')]), errorResult('max_uses_exceeded'), said('found')]);
+    assert(partial.result?.refs.length === 1 && partial.status === '', 'open web: one errored search next to a good result still keeps the result');
+    const pausedWithHit = await statusOf(searchWeb, [searchUse, listResult([hit('kept')])], 'pause_turn');
+    assert(pausedWithHit.result?.refs.length === 1 && pausedWithHit.status === '', 'open web: pause_turn with a usable result keeps it');
+    const unsourced = await statusOf(searchWeb, [listResult([hit('bad', 'http://example.com/x')]), said('findings')]);
+    assert(unsourced.result === null && unsourced.status === '', 'open web: findings with no structured ref are still discarded, with no status');
+
+    for (const [label, content] of [
+      ['an unavailable error object', [errorResult('unavailable')]],
+      ['a too_many_requests error object', [errorResult('too_many_requests'), said(secret)]],
+      ['no tool result block', [said(`${secret} I did not search`)]],
+      ['an empty reply', []],
+    ]) {
+      const { result, status } = await statusOf(searchKnowledgeBase, content);
+      assert(result === null && status === 'failed', `help center: ${label} reports failed (got ${status || 'no status'})`);
+      assert(warned.length === 1 && !warned[0].includes(secret), `help center: ${label} logs one warning with no response text`);
+    }
+    const kbEmpty = await statusOf(searchKnowledgeBase, [listResult([])]);
+    assert(kbEmpty.result === null && kbEmpty.status === '', 'help center: an empty result list stays no results, with no status');
+    const kbRootOnly = await statusOf(searchKnowledgeBase, [listResult([hit('', 'https://help.servicetitan.com/')])]);
+    assert(kbRootOnly.result === null && kbRootOnly.status === '', 'help center: a list holding only the home page stays no results, with no status');
+    const kbHit = await statusOf(searchKnowledgeBase, [listResult([hit('x', 'https://help.servicetitan.com/docs/zapier')])]);
+    assert(kbHit.result?.refs.length === 1 && kbHit.status === '', 'help center: a usable result is unchanged');
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+    if (savedWeb === undefined) delete process.env.WEB_SEARCH_ENABLED;
+    else process.env.WEB_SEARCH_ENABLED = savedWeb;
+  }
+}
+
+console.log('\n🔹 deep research: effort kill switch');
+{
+  const realFetch = globalThis.fetch;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  const savedEffort = process.env.INTBOT_EFFORT;
+  const realWarn = console.warn;
+  try {
+    console.warn = () => {};
+    for (const off of ['off', ' OFF ', 'Off']) {
+      assert(JSON.stringify(reasoningOptions({ INTBOT_EFFORT: off })) === '{}', `effort: INTBOT_EFFORT=${JSON.stringify(off)} gives no reasoning options`);
+    }
+    for (const effort of ['low', 'medium', 'high']) {
+      assert(JSON.stringify(reasoningOptions({ INTBOT_EFFORT: effort })) === JSON.stringify({ thinking: { type: 'adaptive' }, output_config: { effort } }), `effort: INTBOT_EFFORT=${effort} still sends both fields`);
+    }
+    assert(reasoningOptions({}).output_config.effort === 'low' && reasoningOptions({ INTBOT_EFFORT: 'offf' }).output_config.effort === 'low', 'effort: unset and invalid values still mean low');
+
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    process.env.INTBOT_EFFORT = 'off';
+    const bodies = [];
+    let reply;
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes('truefoundry.cloud')) {
+        bodies.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('', { status: 404 });
+    };
+    const text = (t) => ({ content: [{ type: 'text', text: t }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
+    const noResearch = { kb: null, confluence: null, jira: null, slack: null };
+    const stages = [
+      ['interpreter', () => { reply = text('{"cleaned_question":"q","intent":"troubleshooting","entities":{},"question_confidence":"high","clarifying_question":null,"search_plan":{"sources":[],"rationale":"r"}}'); return runInterpreter('Zapier stopped'); }],
+      ['evaluator', () => { reply = text('{"sufficient":true,"rationale":"ok","refined_plan":null}'); return runEvaluator({ cleanedQuestion: 'q', searchResults: noResearch, originalPlan: { sources: [] } }); }],
+      ['resolver', () => { reply = text('{"issue_title":"T","diagnosis":"d","steps":[]}'); return runResolver({ cleanedQuestion: 'q', searchResults: noResearch, teamKnowledge: null, feedbackContext: '' }); }],
+      ['reply', () => { reply = text('{"customer_message":"Hi"}'); return runReply({ cleanedQuestion: 'q', resolver: { issue_title: 'T', diagnosis: 'd', steps: [], involvement: { needed: false } }, searchResults: noResearch }); }],
+      ['handoff chooser', () => { reply = text('C123'); return completeHandoffChoice({ system: 's', user: 'u' }); }],
+      ['help center search', () => { reply = { content: [] }; return searchKnowledgeBase('qbo', { deep: false }); }],
+      ['open web search', () => { reply = { content: [] }; return searchWeb('zapier webhook'); }],
+    ];
+    for (const [name, run] of stages) {
+      bodies.length = 0;
+      await run();
+      assert(bodies.length === 1 && !('thinking' in bodies[0]) && !('output_config' in bodies[0]), `effort: with INTBOT_EFFORT=off the ${name} request has neither thinking nor output_config`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+    if (savedEffort === undefined) delete process.env.INTBOT_EFFORT;
+    else process.env.INTBOT_EFFORT = savedEffort;
+  }
+}
+
+console.log('\n🔹 deep research: one-word titles are not link targets');
+{
+  const research = (diagnosis, refs) => cardSections(buildResponseBlocks({ ...sampleJson, slack_refs: [], atlassian_refs: [], kb_refs: [], diagnosis, ...refs }))
+    .find(t => t.startsWith('*Research*\n'));
+  const oneWord = research('Zapier needs Integrations turned on before Zapier connects.', {
+    atlassian_refs: [{ type: 'confluence', url: 'https://servicetitan.atlassian.net/wiki/spaces/IPD/pages/1', title: 'Zapier' }],
+    kb_refs: [{ url: 'https://help.servicetitan.com/docs/integrations', title: 'Integrations' }],
+  });
+  assert(!oneWord.includes('<http'), 'links: a Confluence page titled "Zapier" and a help-center article titled "Integrations" link no words');
+  const twoWords = research('See Zapier Setup before connecting.', {
+    atlassian_refs: [{ type: 'confluence', url: 'https://servicetitan.atlassian.net/wiki/spaces/IPD/pages/2', title: 'Zapier Setup' }],
+  });
+  assert(twoWords.includes('<https://servicetitan.atlassian.net/wiki/spaces/IPD/pages/2|Zapier Setup>'), 'links: a two-word Confluence title still links');
+  const kbTwo = research('Read Integrations Overview first.', { kb_refs: [{ url: 'https://help.servicetitan.com/docs/overview', title: 'Integrations Overview' }] });
+  assert(kbTwo.includes('<https://help.servicetitan.com/docs/overview|Integrations Overview>'), 'links: a two-word help-center title still links');
+  const jira = research('INT-4821 tracks this. INT-77 too.', {
+    atlassian_refs: [
+      { type: 'jira', url: 'https://servicetitan.atlassian.net/browse/INT-4821', title: 'INT-4821 — Zapier not connecting' },
+      { type: 'jira', url: 'https://servicetitan.atlassian.net/browse/INT-77', title: 'INT-77' },
+    ],
+  });
+  assert(jira.includes('<https://servicetitan.atlassian.net/browse/INT-4821|INT-4821>') && jira.includes('<https://servicetitan.atlassian.net/browse/INT-77|INT-77>'), 'links: Jira keys still link, even a ticket whose title is the bare key');
+  const channel = research('Ask in #ask-integrations.', { slack_refs: [{ url: 'https://servicetitan.slack.com/archives/C1/p1', channel: '#ask-integrations', title: 't' }] });
+  assert(channel.includes('<https://servicetitan.slack.com/archives/C1/p1|#ask-integrations>'), 'links: a one-word Slack channel label still links');
+}
+
+console.log('\n🔹 deep research: thread replies carry the code-owned notices');
+{
+  const rows = [
+    { source: 'slack', status: 'ok', count: 4, label: 'Slack' },
+    { source: 'confluence', status: 'empty', count: 0, label: 'Confluence' },
+    { source: 'cases', status: 'skipped', count: 0, label: 'Past cases' },
+  ];
+  const handoff = { ...sampleJson, diagnosis: UNGROUNDED_DIAGNOSIS, steps: [{ num: 1, title: 'Hand off', detail: UNGROUNDED_STEP, tag: 'escalate' }], _coverage: rows };
+  const thread = buildThreadReplyBlocks(handoff);
+  assert(thread.length === 2 && thread[1].type === 'context' && thread[1].elements[0].text === 'Searched: Slack (4), Confluence (0) · nothing relevant found', 'thread reply: an honest handoff shows the Searched line');
+  assert(buildThreadReplyBlocks({ ...sampleJson, _coverage: rows }).length === 1, 'thread reply: a normal answer with healthy coverage is unchanged');
+  const failedRows = [...rows, { source: 'jira', status: 'failed', count: 0, label: 'Jira' }];
+  const both = buildThreadReplyBlocks({ ...handoff, _coverage: failedRows });
+  assert(both.length === 3 && both[1].elements[0].text.startsWith('Searched:') && both[2].elements[0].text.startsWith('⚠️ Could not'), 'thread reply: the Searched line comes before the could-not-check line');
+}
+
+console.log('\n🔹 deep research: honest handoff freshness');
+{
+  const { noticeBlocks } = await import('./src/slack/blocks.js');
+  const realFetch = globalThis.fetch;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  const realInfo = console.info;
+  const realWarn = console.warn;
+  const REAL = { kb: searchKnowledgeBase, confluence: searchConfluence, jira: searchJira, slack: searchSlackMessages, web: searchWeb, cases: searchCases };
+  try {
+    console.info = () => {};
+    console.warn = () => {};
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    const old = { url: 'https://acme.slack.com/archives/C1/p1', channel: '#ask-integrations', title: 'Zapier slack thread 1', is_private: false, date: '2020-01-01' };
+    for (const name of Object.keys(REAL)) _setSourceFuncForTest(name, () => (name === 'slack' ? { text: old.title, refs: [old], blocks: [old.title] } : null));
+    let queue = [];
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).includes('truefoundry.cloud')) {
+        const body = JSON.parse(init.body);
+        if (Array.isArray(body.tools) && body.tools.length) return emptyHelpCenterResponse();
+        return anthropicMock(queue.shift());
+      }
+      return new Response(JSON.stringify({ ok: true, results: [], channels: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const interp = JSON.stringify({ cleaned_question: 'zapier sync stopped', intent: 'troubleshooting', entities: { integration: 'Zapier', tenant_id: null, customer_mentioned: false }, question_confidence: 'high', clarifying_question: null, search_plan: { sources: [{ name: 'slack', priority: 'high', query: 'zapier sync' }], rationale: 'r' } });
+    const evaluator = JSON.stringify({ sufficient: true, rationale: 'ok', refined_plan: null });
+    const resolver = (diagnosis) => JSON.stringify({
+      issue_title: 'Zapier sync', integration_type: 'Zapier', confidence: 'high', diagnosis,
+      steps: [{ num: 1, title: 'Enable API access', detail: 'Enable Zapier API access on the backend for the tenant.', tag: 'backend' }],
+      involvement: { needed: false, who: null, reason: null, channel: null },
+      slack_refs: [{ url: old.url, title: 'old thread' }], atlassian_refs: [], kb_refs: [], sources_used: ['slack'],
+    });
+    queue = [interp, evaluator, resolver('Zapier API access is disabled on the backend for the tenant.')];
+    const kept = await runPipeline({ rawQuery: 'Zapier sync stopped for the tenant' });
+    assert(kept.diagnosis !== UNGROUNDED_DIAGNOSIS && kept._freshness?.level === 'very-old', 'freshness: a kept answer citing an old ref keeps the old-evidence level');
+    queue = [interp, evaluator, resolver('Kickserv pushes invoices nightly through its webhook bridge.')];
+    const discarded = await runPipeline({ rawQuery: 'Zapier sync stopped for the tenant' });
+    assert(discarded.diagnosis === UNGROUNDED_DIAGNOSIS, 'freshness: the ungrounded answer is replaced by the no-match text');
+    assert(JSON.stringify(discarded._freshness) === JSON.stringify(assessFreshness([])), 'freshness: a discarded answer carries the ok freshness shape');
+    assert(!noticeBlocks(discarded).some(b => b.elements[0].text.includes('newest dated source')), 'freshness: a discarded answer shows no old-evidence line');
+  } finally {
+    for (const [name, fn] of Object.entries(REAL)) _setSourceFuncForTest(name, fn);
+    globalThis.fetch = realFetch;
+    console.info = realInfo;
+    console.warn = realWarn;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+}
+
+console.log('\n🔹 deep research: interpreter well-formedness and history cap');
+{
+  const realFetch = globalThis.fetch;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  try {
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    const bodies = [];
+    globalThis.fetch = async (url, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      return anthropicMock('{"cleaned_question":"q","intent":"troubleshooting","entities":{},"question_confidence":"high","clarifying_question":null,"search_plan":{"sources":[],"rationale":"r"}}');
+    };
+    const half = '😀'.slice(0, 1);
+    await runInterpreter(`zapier ${half} sync`, { threadHistory: [{ role: 'assistant', content: `earlier ${half} turn` }] });
+    const sent = String(bodies[0]?.messages?.[0]?.content ?? '');
+    assert(sent.isWellFormed() && sent.includes('zapier � sync') && sent.includes('earlier � turn'), 'interpreter: lone surrogates in the question and history reach the request as well-formed text');
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+  const summary = summarizeResultForHistory({ steps: [{ num: 1, title: 'T', tag: 'action', detail: `${'a'.repeat(299)}😀 and more` }] });
+  assert(summary.isWellFormed() && summary.includes(`: ${'a'.repeat(299)}`) && !summary.includes('more'), 'history: a step detail cut at 300 characters never ends in half an emoji');
+}
+
+console.log('\n🔹 deep research: non-object refs are dropped');
+{
+  const { attachCitedDates } = await import('./src/claude/pipeline.js');
+  const good = { url: 'https://acme.slack.com/archives/C1/p1', channel: '#ask-integrations', title: 'thread' };
+  const answer = {
+    ...sampleJson,
+    slack_refs: [null, 5, 'x', good],
+    atlassian_refs: [null, 5, 'x', ['arr'], { type: 'confluence', url: 'https://servicetitan.atlassian.net/wiki/x', title: 'Zapier page' }],
+    kb_refs: [null, 5, 'x', { url: 'https://help.servicetitan.com/docs/a', title: 'Zapier article' }],
+    web_refs: [null, 5, 'x'],
+    case_refs: [null, 5, 'x'],
+  };
+  attachCitedDates(answer, { slack: { refs: [good] } });
+  assert(answer.slack_refs.length === 1 && answer.slack_refs[0].url === good.url, 'refs: null, number and string entries are dropped from slack_refs');
+  assert(answer.atlassian_refs.length === 1 && answer.kb_refs.length === 1 && answer.web_refs.length === 0 && answer.case_refs.length === 0, 'refs: non-object entries are dropped from every ref list');
+  let threw = null;
+  try { buildResponseBlocks(answer); buildResponseBlocks({ ...answer, _intent: 'how-to', _cardId: 'a1b2c3d4e5f6' }); } catch (err) { threw = err; }
+  assert(threw === null, `refs: the card builds after the bad entries are dropped (${threw?.message})`);
+}
+
+console.log('\n🔹 deep research: cases SQL null safety');
+{
+  const { statement } = buildCasesStatement('zapier');
+  assert(statement.includes('WHERE NOT COALESCE(IS_DELETED, FALSE) AND ') && !/WHERE NOT IS_DELETED/.test(statement), 'past cases: a row whose IS_DELETED is NULL is not dropped');
+}
+
+console.log('\n🔹 deep research: nominations skip external evidence');
+{
+  const { mentionsExternalEvidence } = await import('./src/claude/external-claims.js');
+  const { nominationFor } = await import('./src/handlers/mention.js');
+  const webRefs = [{ type: 'web', url: 'https://community.example.org/p1', title: 'Post', host: 'community.example.org' }];
+  assert(mentionsExternalEvidence('Seen in past case 01234567.', []) === true, 'external claims: a past case is external evidence');
+  assert(mentionsExternalEvidence('See case #1234567 for details', []) === true, 'external claims: a case number of six or more digits is external evidence');
+  assert(mentionsExternalEvidence('See case 12345', []) === false, 'external claims: a five-digit case number is not');
+  assert(mentionsExternalEvidence('Based on past support cases, retry.', []) === true, 'external claims: "based on past support cases" is external evidence');
+  assert(mentionsExternalEvidence('ServiceTitan has not verified this.', []) === true, 'external claims: the unverified caveat is external evidence');
+  assert(mentionsExternalEvidence('The toggle is described on www.community.example.org.', webRefs) === true, 'external claims: a cited web host is external evidence');
+  assert(mentionsExternalEvidence('The toggle is described on community.example.org.', []) === false, 'external claims: a host with no web ref is not');
+  assert(mentionsExternalEvidence('Open help.servicetitan.com for the guide.', [{ url: 'https://help.servicetitan.com/x' }]) === false, 'external claims: a ServiceTitan host is not a web claim');
+  assert(mentionsExternalEvidence('Enable API access.', 'oops') === false, 'external claims: a non-array web ref list is no refs');
+
+  const base = (over = {}) => ({
+    issue_title: 'Zapier API access',
+    integration_type: 'Zapier',
+    diagnosis: 'API access is off for the tenant.',
+    steps: [{ num: 1, title: 'Enable API access', detail: 'Turn it on in the admin portal.', tag: 'backend' }],
+    involvement: { needed: false },
+    slack_refs: [{ url: 'https://acme.slack.com/archives/C1/p1', channel: '#ask-integrations', title: 'Zapier thread' }],
+    atlassian_refs: [{ type: 'confluence', url: 'https://servicetitan.atlassian.net/wiki/x', title: 'Zapier page' }],
+    kb_refs: [],
+    web_refs: webRefs,
+    case_refs: [],
+    sources_used: ['slack', 'confluence'],
+    ...over,
+  });
+  const ordinary = nominationFor(base(), 'q');
+  assert(ordinary !== null && ordinary.integration === 'Zapier' && ordinary.steps[0] === 'Enable API access: Turn it on in the admin portal.' && ordinary.refs.join() === 'Slack #ask-integrations Zapier thread,confluence: Zapier page', 'nomination: an ordinary internal-source answer is still proposed');
+  assert(nominationFor(base({ sources_used: ['slack', 'web'] }), 'q') === null, 'nomination: skipped when sources_used includes web');
+  assert(nominationFor(base({ sources_used: ['slack', 'cases'] }), 'q') === null, 'nomination: skipped when sources_used includes cases');
+  assert(nominationFor(base({ diagnosis: 'Zapier can do this. ServiceTitan has not verified this.' }), 'q') === null, 'nomination: skipped when the diagnosis carries the unverified caveat');
+  assert(nominationFor(base({ steps: [{ num: 1, title: 'Retry', detail: 'This worked in past case 01234567.', tag: 'action' }] }), 'q') === null, 'nomination: skipped when a step cites a past case');
+  assert(nominationFor(base({ steps: [{ num: 1, title: 'Follow community.example.org', detail: 'Use the bridge.', tag: 'action' }] }), 'q') === null, 'nomination: skipped when a step names a cited web host');
+  assert(nominationFor(base({ sources_used: 'web' }), 'q') !== null, 'nomination: a non-array sources_used is no sources');
+  assert(nominationFor(base({ slack_refs: [], atlassian_refs: [] }), 'q') === null, 'nomination: still needs Slack or Atlassian refs');
+  assert(nominationFor(base({ involvement: { needed: true } }), 'q') === null, 'nomination: still skipped when another team is needed');
+  assert(nominationFor(base({ steps: [] }), 'q') === null, 'nomination: still needs steps');
+}
+
 
 await rm(testDataDir, { recursive: true, force: true });
 

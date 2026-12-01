@@ -72,6 +72,11 @@ function articleRefs(refs) {
   return refList(refs).filter(isArticleRef);
 }
 
+// Same rule as pickGuide: a page titled just "Zapier" would turn every "Zapier" in the answer into a link.
+function isSpecificTitle(title) {
+  return title.includes(' ');
+}
+
 function citationTargets(slackRefs, atlassianRefs, kbRefs) {
   const targets = [];
   const seenChannels = new Set();
@@ -89,14 +94,14 @@ function citationTargets(slackRefs, atlassianRefs, kbRefs) {
       const key = title.match(/^([A-Z][A-Z0-9]+-\d+)/)?.[1];
       if (title) targets.push({ label: title, url: ref.url });
       if (key) targets.push({ label: key, url: ref.url });
-    } else if (title) {
+    } else if (isSpecificTitle(title)) {
       targets.push({ label: title, url: ref.url });
     }
   }
   for (const ref of articleRefs(kbRefs)) {
     if (!ref?.url) continue;
     const title = cleanLabel(ref.title);
-    if (title) targets.push({ label: title, url: ref.url });
+    if (isSpecificTitle(title)) targets.push({ label: title, url: ref.url });
   }
   targets.sort((a, b) => b.label.length - a.label.length);
   const seen = new Set();
@@ -279,7 +284,7 @@ export function buildThreadReplyBlocks(data) {
   return [{
     type: 'section',
     text: { type: 'mrkdwn', text: clamp(text) },
-  }, ...noticeBlocks(data)];
+  }, ...answerNotices(data)];
 }
 
 function buildStepBlocks(steps) {
@@ -443,7 +448,7 @@ function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm
     }
     if (diagnosis) {
       const cites = (sentence) => linkifyCitations(sentence, slackRefs, atlassianRefs, kbRefs).includes('<http');
-      const lead = trimToSentences(diagnosis, 3, { keepLast: true, keep: cites });
+      const lead = trimToSentences(diagnosis, 4, { keepLast: true, keep: cites });
       const text = `*Answer*\n${linkifyCitations(lead, slackRefs, atlassianRefs, kbRefs)}`;
       if (lead !== diagnosis || text.length > SECTION_MAX) expandable = true;
       section(clamp(text));
