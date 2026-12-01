@@ -17,6 +17,17 @@ export function answerModel() {
   return process.env.INTBOT_MODEL?.trim() || SONNET_MODEL;
 }
 
+export const EFFORT_VALUES = Object.freeze(['low', 'medium', 'high']);
+
+// Thinking tokens count against max_tokens: at default effort a large prompt
+// spent most of the budget thinking and cut the JSON answer off. Low effort
+// leaves the room. The gateway rejects thinking disabled, so effort is the knob.
+export function reasoningOptions(env = process.env) {
+  const requested = env.INTBOT_EFFORT?.trim().toLowerCase();
+  const effort = EFFORT_VALUES.includes(requested) ? requested : 'low';
+  return { thinking: { type: 'adaptive' }, output_config: { effort } };
+}
+
 export function anthropicClientOptions() {
   return {
     apiKey: process.env.ANTHROPIC_API_KEY,

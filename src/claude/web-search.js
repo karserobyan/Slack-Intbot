@@ -10,7 +10,7 @@
  * `onStatus` hears 'skipped' (switched off, no API key or nothing left to search for) or 'failed'.
  */
 
-import { messagesUrl, HAIKU_MODEL } from './anthropic-config.js';
+import { messagesUrl, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
 import { toIsoDate } from './freshness.js';
 import { cutText } from '../utils/text.js';
 import { stripIdentifiers, stripLongDigitRuns } from '../utils/scrub.js';
@@ -129,7 +129,8 @@ export async function searchWeb(query, { signal: externalSignal, onStatus, redac
 
   const body = {
     model: HAIKU_MODEL,
-    max_tokens: 1500,
+    max_tokens: 2500,
+    ...reasoningOptions(),
     system: SYSTEM_PROMPT,
     tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: WEB_MAX_SEARCHES }],
     messages: [{ role: 'user', content: searchQuery }],

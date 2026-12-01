@@ -11,7 +11,7 @@
  * `onStatus` hears 'skipped' (no API key) or 'failed' (the search itself failed).
  */
 
-import { messagesUrl, HAIKU_MODEL } from './anthropic-config.js';
+import { messagesUrl, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
 import { toIsoDate, sortByBand } from './freshness.js';
 import { cutText } from '../utils/text.js';
 
@@ -112,7 +112,8 @@ export async function searchKnowledgeBase(query, { signal: externalSignal, deep 
 
   const body = {
     model: MODEL,
-    max_tokens: 1024,
+    max_tokens: 2048,
+    ...reasoningOptions(),
     tools: [{
       type: 'web_search_20250305',
       name: 'web_search',

@@ -3,7 +3,7 @@ import { RESOLVER_PROMPT } from './prompts/resolver.js';
 import { REPLY_PROMPT } from './prompts/reply.js';
 import { parseClaudeResponse } from './prompts.js';
 import { RETIRED_ROLE_FIELDS, NON_MODEL_FIELDS } from './answer-schema.js';
-import { anthropicClientOptions, answerModel } from './anthropic-config.js';
+import { anthropicClientOptions, answerModel, reasoningOptions } from './anthropic-config.js';
 import { todayIso } from './freshness.js';
 
 const TIMEOUT_MS = parseInt(process.env.CLAUDE_TIMEOUT_MS ?? '90000', 10) || 90000;
@@ -64,10 +64,16 @@ async function callClaude({ systemPrompt, userContent, signal: externalSignal, s
   try {
     const response = await getAnthropicClient().messages.create({
       model: answerModel(),
-      max_tokens: 4096,
+      max_tokens: 6144,
+      ...reasoningOptions(),
       system: systemPrompt,
       messages: [{ role: 'user', content: userContent.toWellFormed() }],
     }, { signal });
+
+    if (response.stop_reason === 'max_tokens') {
+      console.error(`[${stageLabel}] output truncated at max_tokens (output_tokens=${response.usage?.output_tokens})`);
+      throw Object.assign(new Error(`${stageLabel} output was truncated at max_tokens`), { parseFailure: true });
+    }
 
     const fullText = response.content
       .filter(b => b.type === 'text')

@@ -7465,7 +7465,7 @@ console.log('\n🔹 deep research: open web');
     const sent = sentBody();
     assert(apiCalls.length === 1 && apiCalls[0].url === messagesUrl() && apiCalls[0].opts.method === 'POST', 'open web: one POST to the messages url');
     assert(apiCalls[0].opts.headers['x-api-key'] === 'test-key' && apiCalls[0].opts.headers['anthropic-version'] === '2023-06-01' && apiCalls[0].opts.headers['content-type'] === 'application/json', 'open web: the request carries the key, version and content type headers');
-    assert(sent.model === HAIKU_MODEL && sent.max_tokens === 1500, 'open web: fast alias, 1500 max tokens');
+    assert(sent.model === HAIKU_MODEL && sent.max_tokens === 2500, 'open web: fast alias, 2500 max tokens');
     assert(sent.tools.length === 1 && JSON.stringify(sent.tools[0]) === JSON.stringify({ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }) && !('allowed_domains' in sent.tools[0]), 'open web: one web_search tool, max_uses 3 and no allowed_domains');
     assert(sent.messages.length === 1 && sent.messages[0].role === 'user' && sent.messages[0].content === sanitizeWebQuery('AHS a@b.com +1 (555) 123-4567 https://x.io 1234567 Dispatch.me tenant-9') && sent.messages[0].content === 'AHS Dispatch.me tenant-9', 'open web: the user message is the sanitised query');
     assert(!apiCalls[0].opts.body.includes('a@b.com') && !apiCalls[0].opts.body.includes('1234567') && !apiCalls[0].opts.body.includes('x.io'), 'open web: nothing the sanitiser removed is anywhere in the request');
@@ -8852,7 +8852,7 @@ console.log('\n🔹 deep research: evaluator');
     assert(userMessage.startsWith(`Today: ${todayIso()}\n\nCleaned question: Does the Dispatch.me bridge still work?`), 'evaluator: the user message starts with Today and the cleaned question');
     assert(userMessage.includes(view) && userMessage.includes('Original plan: {"sources":[{"name":"confluence"'), 'evaluator: the request carries the condensed view and the original plan');
     assert(!userMessage.includes(tail) && !userMessage.includes('Dispatch.me bridge setup. '.repeat(100)) && userMessage.length < 4000, 'evaluator: the request does not carry the tail of a long block');
-    assert(sentBodies.at(-1).max_tokens === 1024 && sentBodies.at(-1).system === EVALUATOR_PROMPT, 'evaluator: the request keeps its token limit and system prompt');
+    assert(sentBodies.at(-1).max_tokens === 2048 && sentBodies.at(-1).system === EVALUATOR_PROMPT, 'evaluator: the request keeps its token limit and system prompt');
 
     globalThis.fetch = answering('{"sufficient":true,"rationale":"ok","refined_plan":null}');
     const noStatus = await runEvaluator({ cleanedQuestion: 'q', searchResults: { kb: null, confluence: { text: 't', refs: [] }, jira: null, slack: null }, originalPlan: { sources: [] } });
@@ -10577,6 +10577,158 @@ console.log('\n🔹 deep research: docs and env');
   assert(history.includes('### 2026-12-01 — Deep research'), 'docs: HISTORY has a dated deep-research entry');
   assert(skill.includes('src/claude/web-search.js') && skill.includes('src/claude/freshness.js'), 'docs: SKILL.md lists the new search and freshness files');
   assert(!skill.includes('The modal shows only what is in that value'), 'docs: SKILL.md no longer says the Sources modal shows only the button value');
+}
+
+import { reasoningOptions, EFFORT_VALUES } from './src/claude/anthropic-config.js';
+import { completeHandoffChoice } from './src/claude/handoff-chooser.js';
+
+console.log('\n🔹 deep research: reasoning budget');
+{
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const realError = console.error;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  const savedEffort = process.env.INTBOT_EFFORT;
+  try {
+    const warned = [];
+    const errored = [];
+    console.warn = (...args) => { warned.push(args.map(String).join(' ')); };
+    console.error = (...args) => { errored.push(args.map(String).join(' ')); };
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    delete process.env.INTBOT_EFFORT;
+
+    assert(Object.isFrozen(EFFORT_VALUES) && EFFORT_VALUES.join() === 'low,medium,high', 'reasoning: EFFORT_VALUES is a frozen list of low, medium and high');
+    assert(JSON.stringify(reasoningOptions()) === '{"thinking":{"type":"adaptive"},"output_config":{"effort":"low"}}', 'reasoning: the default is adaptive thinking at low effort');
+    assert(JSON.stringify(reasoningOptions({})) === JSON.stringify(reasoningOptions()), 'reasoning: an empty environment gives the default');
+    assert(reasoningOptions({ INTBOT_EFFORT: 'high' }).output_config.effort === 'high', 'reasoning: INTBOT_EFFORT=high gives high');
+    assert(reasoningOptions({ INTBOT_EFFORT: ' Medium ' }).output_config.effort === 'medium', 'reasoning: INTBOT_EFFORT is trimmed and lowercased (" Medium " gives medium)');
+    assert(reasoningOptions({ INTBOT_EFFORT: 'LOW' }).output_config.effort === 'low', 'reasoning: INTBOT_EFFORT=LOW gives low');
+    for (const bad of ['off', '', '   ', 'banana', 'none', 'max', undefined]) {
+      assert(reasoningOptions({ INTBOT_EFFORT: bad }).output_config.effort === 'low', `reasoning: INTBOT_EFFORT=${JSON.stringify(bad)} falls back to low`);
+    }
+    assert(reasoningOptions({ INTBOT_EFFORT: 'high' }).thinking.type === 'adaptive', 'reasoning: thinking stays adaptive at every effort');
+    assert(reasoningOptions() !== reasoningOptions() && reasoningOptions().thinking !== reasoningOptions().thinking, 'reasoning: every call returns fresh objects');
+    process.env.INTBOT_EFFORT = 'high';
+    assert(reasoningOptions().output_config.effort === 'high', 'reasoning: with no argument the options read process.env');
+    delete process.env.INTBOT_EFFORT;
+
+    const sentBodies = [];
+    const queue = [];
+    let reply = { content: [], stop_reason: 'end_turn' };
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes('truefoundry.cloud')) {
+        sentBodies.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify(queue.length ? queue.shift() : reply), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return realFetch(url, opts);
+    };
+    const textReply = (text, extra = {}) => ({ content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 10 }, ...extra });
+    const answerWith = (text, extra) => { reply = textReply(text, extra); };
+    const noResearch = { kb: null, confluence: null, jira: null, slack: null };
+    const interpreterJson = '{"cleaned_question":"Zapier stopped syncing","intent":"troubleshooting","entities":{"integration":"Zapier","error_code":null,"tenant_id":null,"customer_mentioned":false,"symptom":"stopped syncing"},"question_confidence":"high","clarifying_question":null,"search_plan":{"sources":[{"name":"confluence","priority":"high","query":"Zapier sync"}],"rationale":"r"}}';
+    const evaluatorJson = '{"sufficient":true,"rationale":"ok","refined_plan":null}';
+    const runResolverOnce = () => runResolver({ cleanedQuestion: 'q', searchResults: noResearch, teamKnowledge: null, feedbackContext: '' });
+    const runEvaluatorOnce = () => runEvaluator({ cleanedQuestion: 'q', searchResults: noResearch, originalPlan: { sources: [] } });
+
+    const stages = [
+      ['interpreter', 2048, async () => { answerWith(interpreterJson); await runInterpreter('Zapier stopped syncing'); }],
+      ['evaluator', 2048, async () => { answerWith(evaluatorJson); await runEvaluatorOnce(); }],
+      ['resolver', 6144, async () => { answerWith('{"issue_title":"T","diagnosis":"d","steps":[]}'); await runResolverOnce(); }],
+      ['reply', 6144, async () => {
+        answerWith('{"customer_message":"Hi"}');
+        await runReply({ cleanedQuestion: 'q', resolver: { issue_title: 'T', diagnosis: 'd', steps: [], involvement: { needed: false } }, searchResults: noResearch });
+      }],
+      ['handoff chooser', 512, async () => { answerWith('C123'); await completeHandoffChoice({ system: 's', user: 'u' }); }],
+      ['help center search', 2048, async () => { reply = { content: [] }; await searchKnowledgeBase('qbo setup', { deep: false }); }],
+      ['open web search', 2500, async () => { reply = { content: [] }; await searchWeb('zapier webhook fails'); }],
+    ];
+    const checkEveryStage = async (effort, label) => {
+      for (const [name, maxTokens, run] of stages) {
+        sentBodies.length = 0;
+        await run();
+        const body = sentBodies[0];
+        assert(sentBodies.length === 1, `reasoning (${label}): the ${name} makes one model call`);
+        assert(JSON.stringify(body?.thinking) === '{"type":"adaptive"}', `reasoning (${label}): the ${name} request carries thinking {type: adaptive}`);
+        assert(JSON.stringify(body?.output_config) === JSON.stringify({ effort }), `reasoning (${label}): the ${name} request carries output_config {effort: ${effort}}`);
+        assert(body?.max_tokens === maxTokens, `reasoning (${label}): the ${name} request allows ${maxTokens} output tokens`);
+      }
+    };
+    await checkEveryStage('low', 'default');
+    assert(!errored.some(line => line.includes('truncated')) && !warned.some(line => line.includes('truncated')), 'reasoning: a normal reply logs no truncation');
+
+    process.env.INTBOT_EFFORT = ' Medium ';
+    await checkEveryStage('medium', 'INTBOT_EFFORT=medium');
+    process.env.INTBOT_EFFORT = 'banana';
+    await checkEveryStage('low', 'INTBOT_EFFORT=banana');
+    delete process.env.INTBOT_EFFORT;
+
+    const secret = 'SECRET-PARTIAL-TEXT';
+    const cutAtLimit = (text, tokens = 6144) => textReply(text, { stop_reason: 'max_tokens', usage: { input_tokens: 56000, output_tokens: tokens } });
+
+    reply = cutAtLimit(`{"issue_title":"Chat to Text","diagnosis":"${secret} the widget is not`);
+    errored.length = 0;
+    let resolverError = null;
+    try { await runResolverOnce(); } catch (err) { resolverError = err; }
+    assert(resolverError?.parseFailure === true, 'truncation: a resolver reply cut at max_tokens throws a parseFailure error so the pipeline retries');
+    assert(/truncated at max_tokens/.test(resolverError?.message ?? '') && resolverError.message.includes('resolver') && !resolverError.message.includes(secret), 'truncation: the resolver error says the output was truncated and carries none of the text');
+    assert(errored.length === 1 && errored[0] === '[resolver] output truncated at max_tokens (output_tokens=6144)', 'truncation: the resolver logs one line with the stage and the output token count');
+    assert(!errored.concat(warned).join('\n').includes(secret), 'truncation: no response text reaches the logs');
+
+    reply = cutAtLimit('{"customer_message":"Hi, the answer is', 6144);
+    errored.length = 0;
+    let replyError = null;
+    try {
+      await runReply({ cleanedQuestion: 'q', resolver: { issue_title: 'T', diagnosis: 'd', steps: [], involvement: { needed: false } }, searchResults: noResearch });
+    } catch (err) { replyError = err; }
+    assert(replyError?.parseFailure === true && /truncated at max_tokens/.test(replyError.message) && errored.join() === '[reply] output truncated at max_tokens (output_tokens=6144)', 'truncation: a reply cut at max_tokens fails the same way under the reply label');
+
+    reply = cutAtLimit('{"issue_title":"T","diagnosis":"d","steps":[]}', 6144);
+    let completeButCut = null;
+    try { await runResolverOnce(); } catch (err) { completeButCut = err; }
+    assert(completeButCut?.parseFailure === true && /truncated at max_tokens/.test(completeButCut.message), 'truncation: the resolver stop reason decides, the text is not parsed first');
+
+    const evaluatorCuts = [
+      `{"sufficient":false,"rationale":"${secret}","refined_plan":{"sources":[{"name":"slack","priority":"high","query":"dis`,
+      `{"sufficient":false,"refined_plan":{"sources":[{"name":"slack"}],"rationale":"${secret} and then it was cut`,
+    ];
+    for (const cut of evaluatorCuts) {
+      reply = cutAtLimit(cut, 2048);
+      warned.length = 0;
+      const verdict = await runEvaluatorOnce();
+      assert(verdict.sufficient === true && verdict.refined_plan === null, 'truncation: an evaluator reply cut at max_tokens still fails open');
+      assert(warned.length === 1 && warned[0] === '[evaluator] failed, assuming sufficient: output truncated at max_tokens', 'truncation: the evaluator warning says the output was truncated');
+      assert(!warned.join('\n').includes(secret), 'truncation: the evaluator warning carries none of the text');
+    }
+    reply = cutAtLimit('{"sufficient":false,"rationale":"fits","refined_plan":null}', 2048);
+    assert((await runEvaluatorOnce()).sufficient === false, 'truncation: an evaluator reply that is complete JSON is used even if the stop reason is max_tokens');
+
+    const interpreterCuts = [
+      `{"cleaned_question":"${secret}","intent":"troubleshooting","entities":{"integration":"Zap`,
+      `{"cleaned_question":"${secret}","entities":{"integration":"Zapier"},"search_plan":{"sources":[{"name":"conf`,
+    ];
+    for (const cut of interpreterCuts) {
+      reply = cutAtLimit(cut, 2048);
+      sentBodies.length = 0;
+      warned.length = 0;
+      const fellBack = await runInterpreter('Zapier stopped syncing');
+      assert(sentBodies.length === 2, 'truncation: an interpreter reply cut on both attempts is tried twice');
+      assert(fellBack.intent === 'unclear' && fellBack.question_confidence === 'low' && fellBack.search_plan === null && fellBack.cleaned_question === '' && fellBack.clarifying_question.length > 0, 'truncation: an interpreter reply cut on both attempts returns the fallback');
+      assert(warned.length === 2 && warned[0] === '[interpreter] first attempt failed: Interpreter output truncated at max_tokens' && warned[1] === '[interpreter] second attempt failed, returning fallback: Interpreter output truncated at max_tokens', 'truncation: both interpreter warnings say the output was truncated');
+      assert(!warned.join('\n').includes(secret), 'truncation: the interpreter warnings carry none of the text');
+    }
+    queue.push(cutAtLimit(interpreterCuts[0], 2048), textReply(interpreterJson));
+    sentBodies.length = 0;
+    const recovered = await runInterpreter('Zapier stopped syncing');
+    assert(sentBodies.length === 2 && recovered.intent === 'troubleshooting' && recovered.question_confidence === 'high', 'truncation: an interpreter reply cut once is retried and the second answer is used');
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    console.error = realError;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+    if (savedEffort === undefined) delete process.env.INTBOT_EFFORT;
+    else process.env.INTBOT_EFFORT = savedEffort;
+  }
 }
 
 await rm(testDataDir, { recursive: true, force: true });

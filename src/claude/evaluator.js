@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { EVALUATOR_PROMPT } from './prompts/evaluator.js';
-import { anthropicClientOptions, HAIKU_MODEL } from './anthropic-config.js';
+import { anthropicClientOptions, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
 import { todayIso } from './freshness.js';
 import { cutText } from '../utils/text.js';
 
@@ -98,7 +98,8 @@ export async function runEvaluator({ cleanedQuestion, searchResults, originalPla
   try {
     const response = await getAnthropicClient().messages.create({
       model: MODEL,
-      max_tokens: 1024,
+      max_tokens: 2048,
+      ...reasoningOptions(),
       system: EVALUATOR_PROMPT,
       messages: [{ role: 'user', content: userContent }],
     }, { signal });
@@ -108,9 +109,14 @@ export async function runEvaluator({ cleanedQuestion, searchResults, originalPla
       .map(b => b.text)
       .join('')
       .trim();
-    const match = text.match(/\{[\s\S]*\}/);
-    if (!match) throw new Error('No JSON in Evaluator response');
-    return JSON.parse(match[0]);
+    try {
+      const match = text.match(/\{[\s\S]*\}/);
+      if (!match) throw new Error('No JSON in Evaluator response');
+      return JSON.parse(match[0]);
+    } catch (err) {
+      if (response.stop_reason === 'max_tokens') throw new Error('output truncated at max_tokens');
+      throw err;
+    }
   } catch (err) {
     console.warn('[evaluator] failed, assuming sufficient:', err.message);
     return { sufficient: true, rationale: 'evaluator failed; skipping refinement', refined_plan: null };

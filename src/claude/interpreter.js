@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { INTERPRETER_PROMPT } from './prompts/interpreter.js';
-import { anthropicClientOptions, HAIKU_MODEL } from './anthropic-config.js';
+import { anthropicClientOptions, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
 
 const MODEL = HAIKU_MODEL;
 const TIMEOUT_MS = 15000;
@@ -38,7 +38,8 @@ async function callOnce(userMessage, externalSignal) {
   try {
     const response = await getAnthropicClient().messages.create({
       model: MODEL,
-      max_tokens: 1024,
+      max_tokens: 2048,
+      ...reasoningOptions(),
       system: INTERPRETER_PROMPT,
       messages: [{ role: 'user', content: userMessage }],
     }, { signal });
@@ -49,9 +50,14 @@ async function callOnce(userMessage, externalSignal) {
       .join('')
       .trim();
 
-    const match = text.match(/\{[\s\S]*\}/);
-    if (!match) throw new Error('No JSON in Interpreter response');
-    return JSON.parse(match[0]);
+    try {
+      const match = text.match(/\{[\s\S]*\}/);
+      if (!match) throw new Error('No JSON in Interpreter response');
+      return JSON.parse(match[0]);
+    } catch (err) {
+      if (response.stop_reason === 'max_tokens') throw new Error('Interpreter output truncated at max_tokens');
+      throw err;
+    }
   } finally {
     clearTimeout(timer);
   }
