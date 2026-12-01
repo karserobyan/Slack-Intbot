@@ -7070,6 +7070,281 @@ console.log('\n🔹 deep research: confluence and jira');
   }
 }
 
+console.log('\n🔹 deep research: help center');
+{
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const realSetTimeout = globalThis.setTimeout;
+  const realAbortTimeout = AbortSignal.timeout;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  try {
+    console.warn = () => {};
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    let shrinkSearchTimer = false;
+    globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, shrinkSearchTimer && ms === 15000 ? 20 : ms, ...args);
+    let articleLimits = [];
+    let shrinkArticleLimit = false;
+    AbortSignal.timeout = (ms) => {
+      articleLimits.push(ms);
+      return shrinkArticleLimit ? realAbortTimeout.call(AbortSignal, 20) : new AbortController().signal;
+    };
+
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    const statusLog = () => {
+      const log = [];
+      log.onStatus = s => log.push(s);
+      return log;
+    };
+    const hangs = opts => new Promise((_, reject) => {
+      if (opts.signal.aborted) reject(opts.signal.reason);
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason));
+    });
+    const ageText = n => new Date(Date.now() - n * 86_400_000).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+    const docUrl = slug => `https://help.servicetitan.com/docs/${slug}`;
+    const slugOf = ref => ref.url.split('/').pop();
+    const hit = (slug, extra = {}) => ({ type: 'web_search_result', title: `Title ${slug}`, url: docUrl(slug), ...extra });
+    const searchReply = results => json({ content: [{ type: 'web_search_tool_result', tool_use_id: 'kb', content: results }] });
+    const ageIso = n => todayIso(new Date(Date.now() - n * 86_400_000));
+    const refOf = (result, url) => result.refs.find(ref => ref.url === url);
+    const blockOf = (result, url) => result.blocks[result.refs.findIndex(ref => ref.url === url)];
+    const urlLineOk = (block, url) => block.endsWith(`\n   ${url}`) && block.split(url).length === 2;
+
+    let apiCalls = [];
+    let articleCalls = [];
+    const install = (results, articles = {}) => {
+      apiCalls = [];
+      articleCalls = [];
+      articleLimits = [];
+      globalThis.fetch = async (url, opts) => {
+        const u = String(url);
+        if (u.includes('truefoundry.cloud')) {
+          apiCalls.push(opts);
+          return searchReply(results);
+        }
+        articleCalls.push({ url: u, opts });
+        const answer = articles[u];
+        if (typeof answer === 'function') return answer(opts);
+        if (answer === undefined) return new Response('not found', { status: 404 });
+        return typeof answer === 'string' ? new Response(answer, { status: 200 }) : answer;
+      };
+    };
+    const fetched = () => articleCalls.map(call => call.url);
+
+    const frontMatter = (dates = ['updated: 2026-10-15T02:27:21Z']) => [
+      '---',
+      'title: "QBO Onboarding Step 1: Set up QuickBooks Online integration"',
+      'slug: "qbo-onboarding-step-1-set-up-quickbooks-online-integration"',
+      'tags: ["Area - Accounting Integrations", "Role - Accountant"]',
+      ...dates,
+      'published: 2026-10-15T02:27:21Z',
+      'canonical: "help.servicetitan.com/qbo-onboarding-step-1-set-up-quickbooks-online-integration"',
+      'stale: true',
+      '---',
+    ].join('\n');
+    const boilerplate = '> ## Documentation Index\n> Fetch the complete documentation index at: https://help.servicetitan.com/llms.txt\n> Use this file to discover all available pages before exploring further.';
+    const article = (body, dates) => `${frontMatter(dates)}\n\n${boilerplate}\n\n${body}`;
+    const mdOf = slug => `${docUrl(slug)}.md`;
+    const goodArticle = 'Connect QuickBooks Online.\n\nOpen **Settings**   then Integrations.';
+    const goodBody = 'Connect QuickBooks Online. Open **Settings** then Integrations.';
+
+    install([hit('a')]);
+    await searchKnowledgeBase('qbo setup', { deep: false });
+    const sent = JSON.parse(apiCalls[0].body);
+    assert(apiCalls.length === 1 && sent.tools.length === 1 && sent.tools[0].type === 'web_search_20250305' && sent.tools[0].name === 'web_search', 'help center: the search is one web_search_20250305 call');
+    assert(sent.tools[0].max_uses === 1 && JSON.stringify(sent.tools[0].allowed_domains) === '["help.servicetitan.com"]' && sent.tool_choice.type === 'any', 'help center: the search keeps max_uses 1, the help-center domain lock and tool_choice any');
+    assert(sent.messages[0].content === 'qbo setup', 'help center: the query goes to the search as written');
+
+    const dated = [
+      hit('d1', { page_age: ageText(30) }),
+      hit('d2'),
+      hit('d3', { page_age: 'soon' }),
+      hit('d4', { page_age: 'Version 5' }),
+      hit('d5', { page_age: 42 }),
+      hit('d6', { page_age: null }),
+      hit('d7', { page_age: '2099-01-01' }),
+      hit('d8', { page_age: 'January 3, 2022' }),
+      hit('d9'),
+      hit('d10'),
+    ];
+    install([hit('jun', { page_age: 'June 26, 2026' })]);
+    const june = await searchKnowledgeBase('qbo setup', { deep: false });
+    assert(JSON.stringify(june.refs[0]) === JSON.stringify({ url: docUrl('jun'), title: 'Title jun', snippet: '', date: '2026-06-26' }), 'help center: a ref carries url, title, an empty snippet and the page_age as an ISO date');
+    assert(june.blocks[0] === `1. Title jun [2026-06-26]\n   ${docUrl('jun')}`, 'help center: a title-only block is the numbered title, the date in brackets and the url on its own indented line');
+    install(dated);
+    const shallow = await searchKnowledgeBase('qbo setup', { deep: false });
+    assert(shallow.refs.length === 8 && !shallow.refs.some(ref => ['d9', 'd10'].includes(slugOf(ref))), 'help center: 10 tool results give the first 8 refs');
+    assert(refOf(shallow, docUrl('d1')).date === ageIso(30), 'help center: a dated tool result gives its ISO date');
+    assert(['d2', 'd3', 'd4', 'd5', 'd6'].every(slug => refOf(shallow, docUrl(slug)).date === null), 'help center: a missing, free-text, numeric or null page_age gives date null');
+    assert(refOf(shallow, docUrl('d7')).date === '2099-01-01' && refOf(shallow, docUrl('d8')).date === '2022-01-03', 'help center: a future or old page_age keeps its date');
+    assert(shallow.refs.map(slugOf).join() === 'd1,d7,d2,d3,d4,d5,d6,d8', 'help center: refs are band-sorted, fresh first and old last, search order kept inside a band');
+    assert(fetched().length === 0 && articleLimits.length === 0, 'help center: deep false makes no article request');
+    assert(shallow.blocks.length === shallow.refs.length && shallow.text === shallow.blocks.join('\n\n'), 'help center: blocks line up with refs and text is the blocks joined');
+    assert(blockOf(shallow, docUrl('d2')) === `3. Title d2 [date unknown]\n   ${docUrl('d2')}`, 'help center: a block with no date shows [date unknown]');
+    assert(shallow.blocks.every((block, i) => urlLineOk(block, shallow.refs[i].url)), 'help center: each block ends with its url on its own indented line and shows it once');
+
+    install([
+      hit('r1', { page_age: ageText(900) }),
+      hit('r2', { page_age: ageText(1000) }),
+      ...[3, 4, 5, 6, 7, 8, 9, 10].map(n => hit(`r${n}`, { page_age: ageText(10 + n) })),
+    ], Object.fromEntries([3, 4, 5, 6, 7, 8].map(n => [mdOf(`r${n}`), article(`body of r${n}`, [])])));
+    const sorted = await searchKnowledgeBase('qbo setup');
+    assert(sorted.refs.map(slugOf).join() === 'r3,r4,r5,r6,r7,r8,r1,r2', 'help center: two old hits move behind the six fresh ones');
+    assert(JSON.stringify(fetched().sort()) === JSON.stringify(['r3', 'r4', 'r5', 'r6'].map(mdOf)), 'help center: the top 4 refs after the band sort get one .md request each, the rest never do');
+    assert(articleCalls.every(call => call.opts.redirect === 'manual' && call.opts.signal instanceof AbortSignal), 'help center: article requests never follow a redirect and carry a signal');
+    assert(articleLimits.length === 4 && articleLimits.every(ms => ms === 4000), 'help center: each article request has a 4 second limit');
+    assert(blockOf(sorted, docUrl('r3')).includes('\n   body of r3\n') && blockOf(sorted, docUrl('r6')).includes('\n   body of r6\n'), 'help center: the block of a read article carries its text');
+    assert(['r7', 'r8', 'r1', 'r2'].every(slug => blockOf(sorted, docUrl(slug)).split('\n').length === 2), 'help center: refs 5 to 8 stay title only');
+    assert(sorted.blocks.every((block, i) => urlLineOk(block, sorted.refs[i].url)), 'help center: a block with article text still ends with its url on its own indented line');
+
+    const queryUrl = `${docUrl('q-1')}/?utm=x#top`;
+    install([hit('q-1', { url: queryUrl }), hit('q-2', { url: `${docUrl('q-2')}///` })], { [mdOf('q-1')]: article(goodArticle), [mdOf('q-2')]: article(goodArticle) });
+    const normalized = await searchKnowledgeBase('qbo setup');
+    assert(JSON.stringify(fetched()) === JSON.stringify([mdOf('q-1'), mdOf('q-2')]), 'help center: the .md address drops the query, the hash and any trailing slash');
+    assert(normalized.refs[0].url === queryUrl && blockOf(normalized, queryUrl).endsWith(`\n   ${queryUrl}`), 'help center: the ref and block keep the url the search returned');
+
+    const hostile = ['https://evil.example/x', 'http://help.servicetitan.com/x', 'https://help.servicetitan.com.evil.example/x', 'https://user:pw@help.servicetitan.com/x', 'https://help.servicetitan.com:8443/x', ''];
+    install(hostile.slice(0, 4).map((url, i) => hit(`h${i}`, { url })));
+    const guardedHosts = await searchKnowledgeBase('qbo setup');
+    assert(fetched().length === 0 && guardedHosts.refs.length === 4, 'help center: an off-host, http, look-alike or credentialed url is never fetched and keeps its ref');
+    install([...hostile.slice(4).map((url, i) => hit(`p${i}`, { url })), hit('ok1')], { [mdOf('ok1')]: article(goodArticle) });
+    const guardedPorts = await searchKnowledgeBase('qbo setup');
+    assert(JSON.stringify(fetched()) === JSON.stringify([mdOf('ok1')]) && guardedPorts.refs.length === 3, 'help center: a url on another port or an empty url is never fetched and keeps its ref');
+    install([hit('v1'), hit('x1', { url: hostile[0] }), hit('v2'), hit('x2', { url: hostile[1] }), hit('v3')], { [mdOf('v1')]: article(goodArticle), [mdOf('v2')]: article(goodArticle), [mdOf('v3')]: article(goodArticle) });
+    const mixed = await searchKnowledgeBase('qbo setup');
+    assert(JSON.stringify(fetched()) === JSON.stringify([mdOf('v1'), mdOf('v2')]), 'help center: a refused url takes a top-4 slot and the valid ones around it are still read');
+    assert(mixed.refs.length === 5 && blockOf(mixed, hostile[0]).split('\n').length === 2, 'help center: a refused url keeps a title-only block');
+
+    const seen = statusLog();
+    install(
+      [hit('a1'), hit('a2'), hit('a3'), hit('a4'), hit('a5')],
+      {
+        [mdOf('a1')]: new Response('', { status: 301, headers: { location: 'https://evil.example/stolen' } }),
+        [mdOf('a2')]: new Response('', { status: 302, headers: { location: `${docUrl('a2')}/moved.md` } }),
+        [mdOf('a3')]: () => { throw new Error('network down'); },
+        [mdOf('a4')]: article(goodArticle),
+      },
+    );
+    const failA = await searchKnowledgeBase('qbo setup', { onStatus: seen.onStatus });
+    assert(['a1', 'a2', 'a3'].every(slug => blockOf(failA, docUrl(slug)).split('\n').length === 2), 'help center: a 301, a 302 or a thrown fetch leaves that ref with its title only');
+    assert(blockOf(failA, docUrl('a4')).includes(`\n   ${goodBody}\n`) && failA.refs.length === 5 && seen.length === 0, 'help center: the article that did load keeps its text, no ref is lost and no status is reported');
+
+    install(
+      [hit('b1'), hit('b2'), hit('b3'), hit('b4')],
+      {
+        [mdOf('b1')]: '{"error":"nope"}',
+        [mdOf('b2')]: '<!doctype html><html><body>---</body></html>',
+        [mdOf('b3')]: article(goodArticle),
+      },
+    );
+    const failB = await searchKnowledgeBase('qbo setup');
+    assert(['b1', 'b2', 'b4'].every(slug => blockOf(failB, docUrl(slug)).split('\n').length === 2) && blockOf(failB, docUrl('b3')).includes(goodBody), 'help center: a JSON or HTML answer and a 404 are ignored and the others are unaffected');
+
+    install(
+      [hit('c1'), hit('c2'), hit('c3'), hit('c4')],
+      {
+        [mdOf('c1')]: '---\ntitle: "never closed"\nupdated: 2026-10-15T02:27:21Z\nbody text',
+        [mdOf('c2')]: { ok: true, status: 200, text: async () => { throw new Error('connection reset'); } },
+        [mdOf('c3')]: `\n${article(goodArticle)}`,
+        [mdOf('c4')]: new Response('overloaded', { status: 503 }),
+      },
+    );
+    const failC = await searchKnowledgeBase('qbo setup');
+    assert(failC.blocks.every(block => block.split('\n').length === 2) && failC.refs.every(ref => ref.date === null), 'help center: front matter that never closes, a failed body read, a body that does not start with --- and a 503 are all ignored');
+
+    install([hit('e1'), hit('e2')], { [mdOf('e1')]: new Response(article(goodArticle), { status: 404 }), [mdOf('e2')]: new Response(article(goodArticle), { status: 500 }) });
+    const errorBodies = await searchKnowledgeBase('qbo setup');
+    assert(errorBodies.blocks.every(block => block.split('\n').length === 2), 'help center: an error status is ignored even when its body looks like an article');
+
+    const pageAge = 'June 26, 2026';
+    const withStale = article(goodArticle);
+    install(
+      [hit('f1', { page_age: pageAge }), hit('f2', { page_age: pageAge }), hit('f3'), hit('f4', { page_age: pageAge })],
+      {
+        [mdOf('f1')]: withStale,
+        [mdOf('f2')]: article(goodArticle, []),
+        [mdOf('f3')]: article(goodArticle, []),
+        [mdOf('f4')]: article(goodArticle, ['updated: soon']),
+      },
+    );
+    const fromFront = await searchKnowledgeBase('qbo setup');
+    assert(refOf(fromFront, docUrl('f1')).date === '2026-10-15' && blockOf(fromFront, docUrl('f1')).split('\n')[0].endsWith('[2026-10-15]'), 'help center: updated in the front matter sets the date over page_age and shows in the block');
+    assert(refOf(fromFront, docUrl('f2')).date === '2026-06-26' && refOf(fromFront, docUrl('f4')).date === '2026-06-26', 'help center: front matter with no updated, or one that is not a date, leaves page_age alone');
+    assert(refOf(fromFront, docUrl('f3')).date === null && blockOf(fromFront, docUrl('f3')).split('\n')[0].endsWith('[date unknown]'), 'help center: no updated and no page_age leaves the date null');
+    install([hit('s1', { page_age: pageAge })], { [mdOf('s1')]: withStale });
+    const stale = await searchKnowledgeBase('qbo setup');
+    install([hit('s1', { page_age: pageAge })], { [mdOf('s1')]: withStale.replace('stale: true\n', '') });
+    const notStale = await searchKnowledgeBase('qbo setup');
+    assert(JSON.stringify(stale) === JSON.stringify(notStale), 'help center: the stale flag in the front matter changes nothing');
+
+    install([hit('g1')], { [mdOf('g1')]: article(goodArticle) });
+    const clean = await searchKnowledgeBase('qbo setup');
+    assert(clean.blocks[0] === `1. Title g1 [2026-10-15]\n   ${goodBody}\n   ${docUrl('g1')}`, 'help center: the block is the numbered title, the date, the article text on one line and the url');
+    assert(!/llms\.txt|Documentation Index|slug:|canonical|published:|stale|Area - Accounting/.test(clean.text), 'help center: front matter and the documentation-index boilerplate stay out of the block');
+    install([hit('g2')], { [mdOf('g2')]: `${frontMatter()}\n\nPlain start.\n\nSecond paragraph.\n\n> Note: keep this callout.` });
+    assert((await searchKnowledgeBase('qbo setup')).blocks[0].split('\n')[1] === '   Plain start. Second paragraph. > Note: keep this callout.', 'help center: an article without the boilerplate keeps all its text, a callout later in the body included');
+    install([hit('g3')], { [mdOf('g3')]: `${frontMatter()}\n\n${boilerplate}\n` });
+    assert((await searchKnowledgeBase('qbo setup')).blocks[0] === `1. Title g3 [2026-10-15]\n   ${docUrl('g3')}`, 'help center: an article that is only the boilerplate leaves no text line');
+    install([hit('g4')], { [mdOf('g4')]: article(goodArticle).replace(/\n/g, '\r\n') });
+    const crlf = await searchKnowledgeBase('qbo setup');
+    assert(crlf.refs[0].date === '2026-10-15' && crlf.blocks[0] === `1. Title g4 [2026-10-15]\n   ${goodBody}\n   ${docUrl('g4')}`, 'help center: an article with Windows line endings reads the same');
+
+    install([hit('big')], { [mdOf('big')]: article('x'.repeat(50000)) });
+    const big = await searchKnowledgeBase('qbo setup');
+    assert(big.blocks[0].split('\n')[1] === `   ${'x'.repeat(6000)}` && big.blocks[0].length < 6200, 'help center: a 50,000 character body is cut to 6,000');
+    install([hit('emoji')], { [mdOf('emoji')]: article(`${'e'.repeat(5999)}😀${'f'.repeat(100)}`) });
+    const emoji = await searchKnowledgeBase('qbo setup');
+    assert(emoji.blocks[0].split('\n')[1] === `   ${'e'.repeat(5999)}` && emoji.text.isWellFormed(), 'help center: a body cut through an emoji drops the half emoji');
+
+    install([hit('t1'), hit('t2')], { [mdOf('t1')]: hangs, [mdOf('t2')]: article(goodArticle) });
+    shrinkArticleLimit = true;
+    const slow = statusLog();
+    const timedOut = await searchKnowledgeBase('qbo setup', { onStatus: slow.onStatus });
+    shrinkArticleLimit = false;
+    assert(blockOf(timedOut, docUrl('t1')).split('\n').length === 2 && blockOf(timedOut, docUrl('t2')).includes(goodBody) && slow.length === 0, 'help center: an article that outlives its limit leaves that ref with its title only and the search still returns');
+    const pipeline = new AbortController();
+    install([hit('p1'), hit('p2')], { [mdOf('p1')]: opts => { realSetTimeout(() => pipeline.abort(), 10); return hangs(opts); }, [mdOf('p2')]: opts => hangs(opts) });
+    const cut = statusLog();
+    const abortedDeep = await searchKnowledgeBase('qbo setup', { signal: pipeline.signal, onStatus: cut.onStatus });
+    assert(abortedDeep.refs.length === 2 && abortedDeep.blocks.every(block => block.split('\n').length === 2) && cut.length === 0, 'help center: the pipeline signal cuts article reads short and the search results still come back');
+
+    delete process.env.ANTHROPIC_API_KEY;
+    install([hit('k1')]);
+    const noKey = statusLog();
+    assert(await searchKnowledgeBase('qbo setup', { onStatus: noKey.onStatus }) === null && noKey.join() === 'skipped' && apiCalls.length === 0, 'help center: no API key reports skipped and sends nothing');
+    assert(await searchKnowledgeBase('qbo setup') === null, 'help center: no API key still returns null without a status callback');
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+
+    globalThis.fetch = async () => new Response('{}', { status: 500 });
+    const http500 = statusLog();
+    assert(await searchKnowledgeBase('qbo setup', { onStatus: http500.onStatus }) === null && http500.join() === 'failed', 'help center: an HTTP 500 reports failed');
+    globalThis.fetch = async () => { throw new Error('network down'); };
+    const thrown = statusLog();
+    assert(await searchKnowledgeBase('qbo setup', { onStatus: thrown.onStatus }) === null && thrown.join() === 'failed', 'help center: a thrown fetch reports failed');
+    globalThis.fetch = async () => json({ content: {} });
+    const malformed = statusLog();
+    assert(await searchKnowledgeBase('qbo setup', { onStatus: malformed.onStatus }) === null && malformed.join() === 'failed', 'help center: a reply that cannot be read reports failed');
+    const preAborted = new AbortController();
+    preAborted.abort();
+    globalThis.fetch = async (url, opts) => hangs(opts);
+    const abortedSearch = statusLog();
+    assert(await searchKnowledgeBase('qbo setup', { signal: preAborted.signal, onStatus: abortedSearch.onStatus }) === null && abortedSearch.join() === 'failed', 'help center: an aborted search reports failed');
+    shrinkSearchTimer = true;
+    const searchTimedOut = statusLog();
+    assert(await searchKnowledgeBase('qbo setup', { onStatus: searchTimedOut.onStatus }) === null && searchTimedOut.join() === 'failed', 'help center: a search that outlives its timer reports failed');
+    shrinkSearchTimer = false;
+    install([]);
+    const empty = statusLog();
+    assert(await searchKnowledgeBase('qbo setup', { onStatus: empty.onStatus }) === null && empty.length === 0 && fetched().length === 0, 'help center: no results give null without a status');
+  } finally {
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realSetTimeout;
+    AbortSignal.timeout = realAbortTimeout;
+    console.warn = realWarn;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────
