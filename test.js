@@ -6293,6 +6293,7 @@ console.log('\n🔹 deep research: freshness core');
 import {
   RESEARCH_BUDGET_CHARS, SOURCE_CAPS, refKey, buildText, mergeSearchResults, applyResearchBudget,
 } from './src/claude/research.js';
+import { cutText } from './src/utils/text.js';
 
 console.log('\n🔹 deep research: merge and budget');
 {
@@ -6447,6 +6448,34 @@ console.log('\n🔹 deep research: merge and budget');
   assert.deepEqual(applyResearchBudget(lone, 1000), lone, 'budget: one oversized block is the first block, so it is kept whole');
   const hopeless = applyResearchBudget({ slack: makeSource('slack', 3, 10000), jira: makeSource('jira', 1, 90000) }, 50000);
   assert(hopeless.jira.text.length === 90000 && hopeless.slack.blocks[1].length < 500 && hopeless.slack.blocks[2].length < 500 && hopeless.slack.blocks[0].length === 10000, 'budget: a large first block that cannot be cut does not stop the other sources from giving way');
+
+  assert(cutText('ab', 5) === 'ab' && cutText('abcde', 5) === 'abcde', 'cutText leaves a string at or under the limit unchanged');
+  assert(cutText('abcdef', 3) === 'abc' && cutText('abcdef', 3).length === 3, 'cutText cuts plain text to the limit with no ellipsis');
+  assert(cutText(null, 3) === '' && cutText(undefined, 3) === '' && cutText(12345, 3) === '123', 'cutText reads a missing value as empty and a number as text');
+  const emoji = '😀'.repeat(5);
+  assert(cutText(emoji, 5).length === 4 && cutText(emoji, 5).isWellFormed() && cutText(emoji, 5) === '😀😀', 'cutText drops half an emoji left by an odd cut');
+  assert(cutText(emoji, 4) === '😀😀' && cutText(emoji, 6) === '😀😀😀' && cutText(`a${emoji}`, 5) === 'a😀😀', 'cutText keeps whole emoji when the cut lands between them');
+  assert(cutText(`${'a'.repeat(399)}😀`, 400).length === 399 && cutText(`${'a'.repeat(398)}😀`, 400).length === 400, 'cutText shortens only when the cut splits a pair');
+
+  const emojiBlocks = ['slack', 'jira'].map(name => {
+    const built = { refs: [], blocks: [] };
+    for (let i = 0; i < 3; i++) {
+      const url = `https://example.test/${name}/${i}`;
+      built.refs.push({ url, title: `${name} ${i}` });
+      built.blocks.push(`${i + 1}. ${'😀'.repeat(2500)}\n   ${url}`);
+    }
+    return { ...built, text: buildText(built) };
+  });
+  const emojiBudgeted = applyResearchBudget({ slack: emojiBlocks[0], jira: emojiBlocks[1] }, 20000);
+  const emojiCut = [];
+  for (const [name, original] of [['slack', emojiBlocks[0]], ['jira', emojiBlocks[1]]]) {
+    emojiBudgeted[name].blocks.forEach((block, i) => {
+      if (block !== original.blocks[i]) emojiCut.push({ block, expected: `${original.blocks[i].slice(0, 399)}\n   ${original.refs[i].url}` });
+    });
+  }
+  assert(emojiCut.length > 0 && emojiCut.every(({ block }) => block.isWellFormed()), 'budget: a stub cut through an emoji block is well-formed text');
+  assert(emojiCut.every(({ block, expected }) => block === expected), 'budget: the stub drops the half emoji and keeps its url line');
+  assert(emojiBudgeted.slack.text.isWellFormed() && emojiBudgeted.jira.text.isWellFormed(), 'budget: the rebuilt text of an emoji source is well-formed');
 }
 
 await rm(testDataDir, { recursive: true, force: true });

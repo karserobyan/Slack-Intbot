@@ -1,4 +1,5 @@
 import { sortByBand } from './freshness.js';
+import { cutText } from '../utils/text.js';
 
 export const RESEARCH_BUDGET_CHARS = 150000;
 export const SOURCE_CAPS = { slack: 10, confluence: 8, jira: 8, kb: 8, web: 10, cases: 8 };
@@ -38,7 +39,7 @@ export function mergeSearchResults(first, second, { cap }) {
 }
 
 function stubOf(block, ref) {
-  return block.slice(0, STUB_CHARS) + (ref.url ? `\n   ${ref.url}` : '');
+  return cutText(block, STUB_CHARS) + (ref.url ? `\n   ${ref.url}` : '');
 }
 
 function lastCuttable(entry) {
