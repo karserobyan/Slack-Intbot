@@ -25,7 +25,8 @@ const ARTICLES_READ = 4;
 const ARTICLE_TIMEOUT_MS = 4000;
 const ARTICLE_MAX = 6000;
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
-const LEADING_QUOTE = /^\s*(?:[ \t]*>[^\n]*(?:\n|$))+/;
+const LEADING_QUOTE = /^(?:[ \t]*>[^\n]*(?:\n|$))+/;
+const BOILERPLATE = /llms\.txt|Documentation Index/;
 
 function markdownUrl(url) {
   let u;
@@ -35,16 +36,20 @@ function markdownUrl(url) {
     return null;
   }
   if (u.protocol !== 'https:' || u.hostname !== KB_DOMAIN || u.port || u.username || u.password) return null;
-  return `${u.origin}${u.pathname.replace(/\/+$/, '')}.md`;
+  const path = u.pathname.replace(/\/+$/, '').replace(/\.md$/, '').replace(/\/+$/, '');
+  // With no path the address would read https://help.servicetitan.com.md, another host.
+  return path ? `${u.origin}${path}.md` : null;
 }
 
 function parseArticle(text) {
   const front = FRONT_MATTER.exec(text);
   if (!front) return null;
   const updated = /^updated:[ \t]*(.+?)[ \t]*$/m.exec(front[1])?.[1].replace(/^["']|["']$/g, '');
-  // The article opens with a boilerplate blockquote that would only dilute the text.
-  const body = text.slice(front[0].length).replace(LEADING_QUOTE, '').replace(/\s+/g, ' ').trim();
-  return { date: toIsoDate(updated), text: cutText(body, ARTICLE_MAX) };
+  const body = text.slice(front[0].length).trimStart();
+  // The article opens with a documentation-index blockquote that would only dilute the text.
+  const quote = LEADING_QUOTE.exec(body)?.[0];
+  const article = quote && BOILERPLATE.test(quote) ? body.slice(quote.length) : body;
+  return { date: toIsoDate(updated), text: cutText(article.replace(/\s+/g, ' ').trim(), ARTICLE_MAX) };
 }
 
 async function readArticle(url, externalSignal) {
