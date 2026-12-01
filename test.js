@@ -8778,7 +8778,7 @@ console.log('\n🔹 deep research: evaluator');
     assert(linesOf(view, 'CASES [ok]')[0] === 'Matches: 69 past cases in total; the newest 1 are shown.', 'evaluator view: the cases header with the total sits on its own line under the heading');
     const webLines = linesOf(view, 'WEB [ok]');
     assert((webLines[0] ?? '').startsWith('Findings written by a search assistant') && (webLines[0] ?? '').length <= 400 && (webLines[0] ?? '').length > 300 && webLines.length === 2, 'evaluator view: the web header is cut to 400 characters on one line above the item');
-    assert((linesOf(view, 'CASES [ok]')[1] ?? '').startsWith('- Case 01234567 · Zapier [2025-03-04] — 1. Case 01234567 [2025-03-04] Zapier Subject: sync stopped'), 'evaluator view: a case block with no url line is kept whole');
+    assert((linesOf(view, 'CASES [ok]')[1] ?? '').startsWith('- Case 01234567 · Zapier [2025-03-04] — Case 01234567 [2025-03-04] Zapier Subject: sync stopped') && (linesOf(view, 'CASES [ok]')[1] ?? '').endsWith('Resolution: reconnect the token'), 'evaluator view: a case block with no url line is kept whole, less its leading number');
 
     const thin = condensedView({ kb: null, confluence: { text: 'plain thin text', refs: [] }, jira: null, slack: null });
     assert(thin === 'CONFLUENCE [ok]\nplain thin text', 'evaluator view: the thin legacy shape { text, refs: [] } gives one line from text and does not throw');
@@ -8786,8 +8786,15 @@ console.log('\n🔹 deep research: evaluator');
     assert(thinRefs === 'SLACK [ok]\n- Old fixture [date unknown] — from the excerpt\n- Snippet one [date unknown] — from the snippet\n- Untitled [date unknown]', 'evaluator view: refs with no blocks use the excerpt, else the snippet, else nothing');
     assert((condensedView({ slack: { text: 'x'.repeat(5000), refs: [] } }).split('\n')[1] ?? '').length === 400, 'evaluator view: a text-only source is cut to 400 characters');
 
-    const failedView = condensedView({ slack: null, confluence: { text: 'c', refs: [{ title: 'Page', date: '2026-01-01' }], blocks: ['Page body'] } }, { slack: 'failed', confluence: 'failed' });
-    assert(failedView === 'SLACK [failed]\n(search failed)\n\nCONFLUENCE [failed]\n(search failed)', 'evaluator view: a failed source prints (search failed), also when another entry left results, and never (no results)');
+    const failedNone = condensedView({ slack: null, confluence: { text: null, refs: [] }, jira: { text: '', refs: [] } }, { slack: 'failed', confluence: 'failed', jira: 'failed' });
+    assert(failedNone === 'SLACK [failed]\n(search failed)\n\nCONFLUENCE [failed]\n(search failed)\n\nJIRA [failed]\n(search failed)', 'evaluator view: a failed source with nothing in it prints (search failed), never (no results)');
+    const failedWithResults = condensedView({
+      slack: { text: 's', refs: [{ title: 'Page', date: '2026-01-01' }], blocks: ['[Confluence] Page [2026-01-01]\n   partial body that survived\n   https://example.atlassian.net/wiki/p'] },
+      web: { text: 'w', header: 'Findings from the web', refs: [{ title: 'Vendor page', date: null }], blocks: ['Vendor page (vendor.example) [date unknown]\n   https://vendor.example/p'] },
+      cases: { text: 'a thin case summary', refs: [] },
+    }, { slack: 'failed', web: 'failed', cases: 'failed' });
+    assert(failedWithResults === 'SLACK [failed]\n(a search failed; partial results below)\n- Page [2026-01-01] — [Confluence] partial body that survived\n\nCASES [failed]\n(a search failed; partial results below)\na thin case summary\n\nWEB [failed]\n(a search failed; partial results below)\nFindings from the web\n- Vendor page [date unknown] — (vendor.example)', 'evaluator view: a failed source that still holds results prints the partial-results line, then its header and items, so the evidence is not hidden');
+    assert(!failedWithResults.includes('(search failed)') && !failedWithResults.includes('(no results)'), 'evaluator view: a failed source with results never reads as failed-and-empty or as empty');
     const emptyView = condensedView({ slack: null, jira: { text: null, refs: [] }, kb: { text: '', refs: [] } }, { slack: 'empty', jira: 'ok', kb: 'empty' });
     assert(emptyView === 'SLACK [empty]\n(no results)\n\nJIRA [ok]\n(no results)\n\nKB [empty]\n(no results)', 'evaluator view: an empty source, or one with no refs and no text, prints (no results)');
     assert(condensedView({ slack: null, confluence: null, jira: null, kb: null }) === '' && condensedView({ slack: null }, { slack: 'skipped' }) === '' && condensedView({}) === '', 'evaluator view: a skipped source and a null result with no status entry print nothing at all');
@@ -8797,6 +8804,32 @@ console.log('\n🔹 deep research: evaluator');
 
     const emoji = condensedView({ slack: { text: 't', refs: [{ title: 'T', date: null }], blocks: [`${'a'.repeat(399)}😀`] } });
     assert(emoji.isWellFormed() && emoji.endsWith('a'.repeat(399)), 'evaluator view: a cut through an emoji drops the half emoji');
+
+    const slackMessage = `${'Customers reported the Dispatch.me bridge dropping jobs after the token rotation. '.repeat(5)}`.slice(0, 350).trimEnd();
+    const slackTitle = slackMessage.slice(0, 200);
+    const slackThread = condensedView({ slack: {
+      text: 's',
+      refs: [{ title: slackTitle, date: '2026-10-15', channel: '#integrations' }],
+      blocks: [`1. [#integrations] [2026-10-15] ${slackMessage}\n   Replies:\n   - the fix was to re-authorize the connection\n   - confirmed fixed on Tuesday\n   https://slack.com/archives/C1/p1`],
+    } });
+    const slackLine = slackThread.split('\n')[1] ?? '';
+    assert(slackLine.includes('the fix was to re-authorize the connection') && slackLine.includes('confirmed fixed on Tuesday'), 'evaluator view: a Slack reply that sat beyond the first 400 characters of the block now appears in the line');
+    assert(slackLine.includes('— [#integrations] ') && !slackLine.includes('1. [#') && slackLine.split('[2026-10-15]').length === 2, 'evaluator view: the numbering and the date token are removed from the body and the Slack channel is kept');
+    assert(slackLine.split(slackTitle).length === 2 && slackLine.length <= `- ${slackTitle} [2026-10-15] — `.length + 400, 'evaluator view: the title appears once in the line, not again in the body, and the body stays within 400 characters');
+
+    const confluenceDup = condensedView({ confluence: { text: 'c', refs: [{ title: 'Dispatch.me setup', date: '2026-02-03' }], blocks: ['[Confluence] Dispatch.me setup [2026-02-03]\n   Step one: open the bridge.\n   https://example.atlassian.net/wiki/p'] } }).split('\n')[1];
+    assert(confluenceDup === '- Dispatch.me setup [2026-02-03] — [Confluence] Step one: open the bridge.', 'evaluator view: a Confluence block loses its repeated title and date and keeps its source tag and body');
+    const webDup = condensedView({ web: { text: 'w', refs: [{ title: 'Housecall Pro and Dispatch.me', date: null }], blocks: ['Housecall Pro and Dispatch.me (example.com) [date unknown]\n   cited: "home warranty jobs"\n   https://example.com/hcp'] } }).split('\n')[1];
+    assert(webDup === '- Housecall Pro and Dispatch.me [date unknown] — (example.com) cited: "home warranty jobs"', 'evaluator view: a web block loses its repeated title and date and keeps the host');
+    const kbDup = condensedView({ kb: { text: 'k', refs: [{ title: 'Integrations list', date: '2026-01-02' }], blocks: ['3. Integrations list [2026-01-02]\n   https://help.servicetitan.com/x'] } }).split('\n')[1];
+    assert(kbDup === '- Integrations list [2026-01-02]', 'evaluator view: a title-only block leaves no body and no trailing dash');
+    const bracketTitle = condensedView({ slack: { text: 's', refs: [{ title: '[Alert] sync broke', date: '2026-10-15' }], blocks: ['1. [#ops] [2026-10-15] [Alert] sync broke after the move\n   https://slack.com/x'] } }).split('\n')[1];
+    assert(bracketTitle === '- [Alert] sync broke [2026-10-15] — [#ops] after the move', 'evaluator view: a title that itself starts with a bracket is still removed after the channel tag');
+    const otherTitle = condensedView({ slack: { text: 's', refs: [{ title: 'Something else entirely', date: '2026-10-15' }], blocks: ['1. [#ops] [2026-10-15] the message\n   https://slack.com/x'] } }).split('\n')[1];
+    assert(otherTitle === '- Something else entirely [2026-10-15] — [#ops] the message', 'evaluator view: a block that does not start with the ref title keeps its text');
+
+    const longTitle = condensedView({ confluence: { text: 'c', refs: [{ title: `${'T'.repeat(199)}😀${'U'.repeat(300)}`, date: null }], blocks: ['body'] } }).split('\n')[1];
+    assert(longTitle.isWellFormed() && longTitle === `- ${'T'.repeat(199)} [date unknown] — body`, 'evaluator view: a long ref title is cut to 200 characters without leaving half an emoji');
 
     const sentBodies = [];
     const answering = (reply) => async (url, opts) => {
@@ -8850,10 +8883,13 @@ console.log('\n🔹 deep research: evaluator');
     assert(/skipped/.test(EVALUATOR_PROMPT) && /not "no results"/.test(EVALUATOR_PROMPT) && /failed/.test(EVALUATOR_PROMPT) && /retried/.test(EVALUATOR_PROMPT), 'evaluator prompt: a failed source may be retried and a skipped source is not "no results"');
     assert(/third party/.test(EVALUATOR_PROMPT) && /contradict/i.test(EVALUATOR_PROMPT) && /ServiceTitan's own position/.test(EVALUATOR_PROMPT), 'evaluator prompt: it judges the whole question: ServiceTitan\'s position, the third party and contradictions');
     assert(!/prefer "sufficient: true"/.test(EVALUATOR_PROMPT) && !/Be conservative/.test(EVALUATOR_PROMPT) && !/costs ~5 seconds/.test(EVALUATOR_PROMPT), 'evaluator prompt: the old prefer-sufficient nudge is gone');
+    assert(/\(search failed\)/.test(EVALUATOR_PROMPT) && /\(a search failed; partial results below\)/.test(EVALUATOR_PROMPT), 'evaluator prompt: it describes both forms of a failed source');
+    assert(/Material too old for the question does not count as good material/.test(EVALUATOR_PROMPT), 'evaluator prompt: material too old for the question does not count as good material');
+    assert(/vendor, product or company other than ServiceTitan/.test(EVALUATOR_PROMPT), 'evaluator prompt: the third-party question is about a name other than ServiceTitan');
     assert(/single JSON object/.test(EVALUATOR_PROMPT) && /Output ONLY the JSON object/.test(EVALUATOR_PROMPT) && /"refined_plan"/.test(EVALUATOR_PROMPT), 'evaluator prompt: the strict single JSON object contract stays');
 
     const { fixtures: evaluatorFixtures } = JSON.parse(await readFile(new URL('./test/fixtures/evaluator-queries.json', import.meta.url), 'utf-8'));
-    assert(evaluatorFixtures.length === 5 && new Set(evaluatorFixtures.map(f => f.id)).size === 5, 'evaluator fixtures: the file holds five fixtures with distinct ids');
+    assert(evaluatorFixtures.length === 6 && new Set(evaluatorFixtures.map(f => f.id)).size === 6, 'evaluator fixtures: the file holds six fixtures with distinct ids');
     const oldEvidence = evaluatorFixtures.find(f => f.id === 'old-evidence-current-behaviour');
     const thirdParty = evaluatorFixtures.find(f => f.id === 'third-party-no-evidence');
     assert(oldEvidence && thirdParty, 'evaluator fixtures: the old-evidence and third-party fixtures exist');
@@ -8862,6 +8898,13 @@ console.log('\n🔹 deep research: evaluator');
     const refDates = Object.values(oldEvidence?.input.searchResults ?? {}).flatMap(r => r?.refs ?? []).map(r => r.date);
     assert(refDates.length >= 2 && refDates.every(d => /^2023-\d{2}-\d{2}$/.test(d)), 'evaluator fixtures: every ref in the old-evidence fixture is dated 2023');
     assert(thirdParty?.input.status?.web === 'skipped' && !thirdParty.input.searchResults.web && !thirdParty.input.searchResults.cases && !thirdParty.input.searchResults.slack, 'evaluator fixtures: the third-party fixture has web skipped and no vendor evidence from web, cases or Slack');
+    const unrelated = evaluatorFixtures.find(f => f.id === 'third-party-unrelated-evidence');
+    assert.deepEqual(unrelated?.expected, { sufficient: false, refined_plan_has_sources: true }, 'evaluator fixtures: the unrelated-evidence fixture expects an insufficient verdict with a refined plan');
+    assert(unrelated?.input.status?.slack === 'ok' && unrelated?.input.status?.cases === 'ok' && unrelated?.input.status?.web === 'skipped' && !unrelated?.input.searchResults.web, 'evaluator fixtures: the unrelated-evidence fixture has Slack and cases ok and web skipped');
+    const unrelatedRefs = ['slack', 'cases', 'confluence'].flatMap(name => unrelated?.input.searchResults[name]?.refs ?? []);
+    const unrelatedText = JSON.stringify(unrelated?.input.searchResults ?? {});
+    assert(unrelatedRefs.length >= 3 && unrelatedRefs.every(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date)) && ['slack', 'cases', 'confluence'].every(name => unrelated?.input.searchResults[name]?.blocks?.length === unrelated.input.searchResults[name].refs.length), 'evaluator fixtures: the unrelated-evidence fixture has dated refs with a block each');
+    assert(/Choice Home Warranty/.test(unrelated?.input.cleanedQuestion ?? '') && !/Choice/.test(unrelatedText) && /Procore/.test(unrelatedText), 'evaluator fixtures: the unrelated-evidence fixture names one vendor in the question and holds evidence only about a different one');
     for (const fx of evaluatorFixtures) {
       const rendered = condensedView(fx.input.searchResults, fx.input.status ?? {});
       assert(typeof rendered === 'string' && fx.input.cleanedQuestion && fx.input.originalPlan, `evaluator fixtures: ${fx.id} renders through condensedView and carries a question and a plan`);

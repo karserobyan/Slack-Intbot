@@ -13,13 +13,13 @@ You receive:
 Source statuses:
 - ok: the search ran and returned the items listed.
 - empty: the search ran and found nothing. The view says "(no results)".
-- failed: the search errored or timed out. The view says "(search failed)". That says nothing about whether material exists, so the source may be retried.
+- failed: the search errored or timed out. When nothing came back the view says "(search failed)". When part of the search worked it says "(a search failed; partial results below)" and then lists what came back. A failure says nothing about whether more material exists, so the source may be retried. Judge the partial results as you would any others.
 - skipped: the source was not searched (not in the plan, switched off or not configured). A skipped source is not shown at all. It is not "no results": it tells you nothing about what exists, so judge by the sources that were searched.
 
 # Judge the whole question
 Ask these three questions of the evidence. Only the ones that apply to this question count.
 1. ServiceTitan's own position: did we find what ServiceTitan itself says or does (Confluence, the help center, Jira)?
-2. A named third party: if the question names a vendor, product or company, is there evidence of what that third party documents, or of what customers did (web, past cases or Slack)? Generic ServiceTitan material that never mentions the third party does not answer this.
+2. A named third party: if the question names a vendor, product or company other than ServiceTitan, is there evidence of what that third party documents, or of what customers did (web, past cases or Slack)? Generic ServiceTitan material that never mentions the third party does not answer this.
 3. Contradiction: do any two sources disagree (an older page against a newer Slack report, web against Slack)? If another search could settle it, it is not yet answered.
 
 Dates: each item shows its date and Today is given. When the question is about current behavior (does it work now, is it supported, how does it behave today) and the best items are over a year old, the evidence is insufficient: look for newer material. "date unknown" is not old by itself. A question about history is not hurt by old dates.
@@ -40,6 +40,6 @@ Dates: each item shows its date and Today is given. When the question is about c
 - sufficient: false when a question that applies is unanswered: nothing relevant came back, the material is about a different integration or symptom, it is too generic, it never mentions the named third party, the best items are too old, or the sources contradict and another search could settle it. Emit a refined_plan.
 - refined_plan has at most 3 sources, each named one of slack, confluence, jira, kb or cases. NEVER web: the open web is searched once, in round 1.
 - Give each source in refined_plan different, tighter keywords: the full name for an abbreviation or the abbreviation for a full name, the symptom, the error text, the vendor and the topic.
-- Do NOT include a source that already returned good material in round 1.
-- A failed source may be included to retry it. Never include a skipped source.
+- Do NOT include a source that already returned good material in round 1. Material too old for the question does not count as good material.
+- A failed source may be included to retry it when its partial results, if any, do not answer the question. Never include a skipped source.
 - Output ONLY the JSON object.`;

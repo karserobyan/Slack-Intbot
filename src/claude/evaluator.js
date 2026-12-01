@@ -18,10 +18,40 @@ function getAnthropicClient() {
 
 const VIEW_ORDER = ['slack', 'confluence', 'jira', 'kb', 'cases', 'web'];
 const ITEM_CHARS = 400;
+const TITLE_CHARS = 200;
 
-const oneLine = (text) => cutText(String(text ?? '').replace(/\s+/g, ' ').trim(), ITEM_CHARS).trimEnd();
+const collapse = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+
+const cutLine = (text, max) => cutText(collapse(text), max).trimEnd();
 
 const withoutUrlLine = (block) => block.replace(/\n[ \t]*https?:\/\/\S+\s*$/, '');
+
+// A block's header tokens: [channel], [date], [Confluence], (host).
+const TOKEN = /(?:\[[^\]]*\]|\([^)]*\))\s*/y;
+const LEADING_TOKENS = /^(?:(?:\[[^\]]*\]|\([^)]*\))\s*)*/;
+const DATE_TOKEN = /\[(?:\d{4}-\d{2}-\d{2}|date unknown)\]\s*/;
+
+function withoutLeadingDate(text) {
+  const lead = text.match(LEADING_TOKENS)[0];
+  return lead.replace(DATE_TOKEN, '') + text.slice(lead.length);
+}
+
+function withoutOwnTitle(text, title) {
+  let at = 0;
+  for (;;) {
+    if (text.startsWith(title, at)) return text.slice(0, at) + withoutLeadingDate(text.slice(at + title.length).trimStart());
+    TOKEN.lastIndex = at;
+    const next = TOKEN.exec(text);
+    if (!next) return text;
+    at += next[0].length;
+  }
+}
+
+// The line prefix already carries the title and the date, so the 400 characters go to new text.
+function bodyOf(block, title) {
+  const text = withoutLeadingDate(collapse(withoutUrlLine(block)).replace(/^\d+\.\s+/, ''));
+  return title ? withoutOwnTitle(text, title) : text;
+}
 
 function viewStatus(result, status) {
   if (status) return status;
@@ -30,9 +60,9 @@ function viewStatus(result, status) {
 }
 
 function itemLine(ref, block) {
-  const title = String(ref?.title ?? '').replace(/\s+/g, ' ').trim() || 'Untitled';
-  const body = oneLine(typeof block === 'string' ? withoutUrlLine(block) : ref?.excerpt || ref?.snippet);
-  return `- ${title} [${ref?.date || 'date unknown'}]${body && ` — ${body}`}`;
+  const ownTitle = cutLine(ref?.title, TITLE_CHARS);
+  const body = cutLine(typeof block === 'string' ? bodyOf(block, ownTitle) : ref?.excerpt || ref?.snippet, ITEM_CHARS);
+  return `- ${ownTitle || 'Untitled'} [${ref?.date || 'date unknown'}]${body && ` — ${body}`}`;
 }
 
 // A skipped source prints nothing, so "was not searched" never reads as "searched and empty".
@@ -44,11 +74,12 @@ export function condensedView(searchResults, status = {}) {
     if (state === 'skipped') continue;
     const refs = Array.isArray(result?.refs) ? result.refs : [];
     let lines;
-    if (state === 'failed') lines = ['(search failed)'];
-    else if (state === 'empty' || (!refs.length && !result?.text)) lines = ['(no results)'];
+    if (state === 'empty') lines = ['(no results)'];
+    else if (!refs.length && !result?.text) lines = [state === 'failed' ? '(search failed)' : '(no results)'];
     else {
-      lines = refs.length ? refs.map((ref, i) => itemLine(ref, result.blocks?.[i])) : [oneLine(result.text)];
-      if (result.header) lines.unshift(oneLine(result.header));
+      lines = refs.length ? refs.map((ref, i) => itemLine(ref, result.blocks?.[i])) : [cutLine(result.text, ITEM_CHARS)];
+      if (result.header) lines.unshift(cutLine(result.header, ITEM_CHARS));
+      if (state === 'failed') lines.unshift('(a search failed; partial results below)');
     }
     sections.push([`${name.toUpperCase()} [${state}]`, ...lines].join('\n'));
   }
