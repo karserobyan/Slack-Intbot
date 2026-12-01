@@ -90,7 +90,7 @@ A short message is not the same as a vague message. "Zapier broken" is short but
 # Query rules
 - Every query is a short keyword string, never a full sentence.
 - The \`web\` query is about 3-8 words: the vendor or product, the topic, and the word "ServiceTitan" when relevant. NEVER a customer, contact or tenant name, id, email, phone number, URL or any number; never the raw message.
-- The \`cases\` query is 2-3 distinctive keywords: vendor or product names, error codes, the symptom noun. Never generic words such as "integration", "setup" or "issue": every keyword must match a case, so a generic word makes the search return nothing. Keep a dotted name such as Dispatch.me whole.
+- The \`cases\` query is 1-3 distinctive keywords: vendor or product names, error codes, the symptom noun. Never generic words such as "integration", "setup" or "issue": every keyword must match a case, so a generic word makes the search return nothing. Keep a dotted name such as Dispatch.me whole.
 - \`alt_query\` is optional and only for slack, confluence, jira and cases (never kb or web): the aliases or other names for the same thing, for example query "AHS" gets alt_query "American Home Shield", and a vendor pair gets the other side. Omit it when there is nothing useful to add.
 - When question_confidence is low, search_plan is null, so there is no web or cases query.
 
