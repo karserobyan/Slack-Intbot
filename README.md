@@ -14,7 +14,7 @@ One pipeline per question, capped at 60 seconds for the whole run (`src/claude/p
 4. **Handoff channel** — only when another team is needed: picks one channel, or up to three suggestions, from the workspace channel list.
 5. **Reply** — only when the question mentions a customer: adds a paste-ready customer message.
 
-The card layout follows the kind of question: a guide link and up to 5 short steps for how-to and setup questions, a short answer and up to 3 steps for policy and troubleshooting questions, and the full research with up to 20 steps otherwise. Buttons: 📋 Full steps, 📝 Draft, 🔍 Sources, 👎 Wrong Answer, and 💬 New chat in DMs. The bot never posts into the handoff channel; a person pastes the draft. A message later in the same thread gets a short chat reply, not a new card.
+The card layout follows the kind of question: a short answer (plus a guide link when the answer names one) and up to 5 short steps for how-to and setup questions, a short answer and up to 3 steps for policy and troubleshooting questions, and the full research with up to 20 steps otherwise. Buttons: 📋 Full steps, 📝 Draft, 🔍 Sources, 👎 Wrong Answer, and 💬 New chat in DMs. The bot never posts into the handoff channel; a person pastes the draft. A message later in the same thread gets a short chat reply, not a new card.
 
 Full behaviour reference (limits, caches, data files, feedback and knowledge flows): [docs/functionality-overview.md](docs/functionality-overview.md).
 

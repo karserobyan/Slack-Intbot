@@ -67,5 +67,6 @@ Commit the model-alias gateway fix on its own first, then build this on a new `f
 - The button handler logic lives in `src/slack/card-modals.js` (`cardModalView`).
 - A missing card opens "Answer expired": "This answer is no longer stored (it expired, or the bot restarted). Ask again to get a fresh one."
 - In the guide layout, Full steps shows whenever research exists (the research paragraph is not on the card); in the answer layout only when something was cut.
+- Superseded 2026-12-01: the guide layout once led with the first help-center hit and hid the answer, so a real "how do I set up AHS" answer showed an unrelated Trane article above text saying the hits were for other integrations. Now the guide card is Start here (only a ref whose title the answer quotes) → Answer (≤ 3 sentences) → Steps (≤ 5), and Full steps follows the answer layout's rule (only when something was cut).
 - Wrong Answer does not delete already-posted cards' stored views.
 - Ambient `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` are ignored; the overrides are `INTBOT_GATEWAY_URL` and `INTBOT_MODEL`.

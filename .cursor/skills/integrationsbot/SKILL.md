@@ -84,7 +84,7 @@ Not model output: `customer_message` on the Resolver, `is_accounting_topic`, `cl
 
 ## Slack card
 
-`buildResponseBlocks(data, { isDm = false })` in `src/slack/blocks.js` builds the first answer. `layoutFor(data._intent)` in `src/slack/answer-layout.js` picks the layout: guide (`how-to`, `integration-setup`), answer (`policy`, `troubleshooting`), or the full layout (missing or `unclear`). Layout details, button order, and the card store are in `docs/functionality-overview.md` §7. A follow-up uses `buildThreadReplyBlocks`. The auto-answer review card (`buildAutoAnswerBlocks`) does not render `customer_message`.
+`buildResponseBlocks(data, { isDm = false })` in `src/slack/blocks.js` builds the first answer. `layoutFor(data._intent)` in `src/slack/answer-layout.js` picks the layout: guide (`how-to`, `integration-setup`: the answer first, plus a "Start here" link only when the answer quotes that article's title), answer (`policy`, `troubleshooting`), or the full layout (missing or `unclear`). Layout details, button order, and the card store are in `docs/functionality-overview.md` §7. A follow-up uses `buildThreadReplyBlocks`. The auto-answer review card (`buildAutoAnswerBlocks`) does not render `customer_message`.
 
 Invariants:
 
