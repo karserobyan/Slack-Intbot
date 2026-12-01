@@ -90,6 +90,27 @@ function verifyFixture(actual, expected) {
     ));
   }
 
+  const diagnosis = String(actual.diagnosis ?? '').toLowerCase();
+  if (Array.isArray(expected.diagnosis_contains)) {
+    for (const needle of expected.diagnosis_contains) {
+      results.push(check(
+        `diagnosis contains "${needle}"`,
+        diagnosis.includes(needle.toLowerCase()),
+        `actual diagnosis: ${JSON.stringify(actual.diagnosis)}`,
+      ));
+    }
+  }
+
+  if (Array.isArray(expected.diagnosis_lacks)) {
+    for (const needle of expected.diagnosis_lacks) {
+      results.push(check(
+        `diagnosis lacks "${needle}"`,
+        !diagnosis.includes(needle.toLowerCase()),
+        `actual diagnosis: ${JSON.stringify(actual.diagnosis)}`,
+      ));
+    }
+  }
+
   if (expected.confidence_or_involvement) {
     const isLowConf = actual.confidence === 'low';
     const involvementNeeded = actual.involvement?.needed === true;

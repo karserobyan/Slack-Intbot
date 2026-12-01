@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "note": "Manual prompt-quality gate for the Resolver stage. Checks STRUCTURE and BOUNDS (required fields, value enums, sensible non-empty steps for high-info cases, involvement for sparse cases) — not exact content (model variance makes string matches brittle). Uses the gateway alias (INTBOT_MODEL or integrationsbot-internal/chat-model). Not in CI — run manually.",
+  "note": "Manual prompt-quality gate for the Resolver stage. Checks STRUCTURE and BOUNDS (required fields, value enums, sensible non-empty steps for high-info cases, involvement for sparse cases), plus a few short words the diagnosis must or must not contain (diagnosis_contains, diagnosis_lacks; case-insensitive) for the dated, web, cases and coverage rules. All content is invented. Uses the gateway alias (INTBOT_MODEL or integrationsbot-internal/chat-model). Not in CI — run manually.",
   "fixtures": [
     {
       "id": "owner-high-info-zapier",
@@ -76,6 +76,394 @@
         "confidence_in": ["high", "medium", "low"],
         "steps_non_empty": true,
         "integration_type_contains": "Procore"
+      }
+    },
+    {
+      "id": "third-party-ahs-dispatchme",
+      "description": "AHS question with web text (Housecall Pro documents Dispatch.me for home warranty without naming AHS; Field Boss Pro claims direct AHS) and a 2026 Slack message about a tenant running AHS through Dispatch.me; no ServiceTitan doc → attributed third-party answer, unverified caveat, medium or low",
+      "input": {
+        "cleanedQuestion": "How can a customer connect American Home Shield (AHS) warranty jobs to ServiceTitan?",
+        "teamKnowledge": null,
+        "feedbackContext": "",
+        "searchResults": {
+          "kb": null,
+          "confluence": null,
+          "jira": null,
+          "slack": {
+            "text": "1. [#ask-integrations] [2026-04-14] One of our tenants receives American Home Shield work orders through Dispatch.me and books them as jobs in ServiceTitan from the Dispatch.me email notifications. There is no direct AHS integration on our side.\n   https://servicetitan.slack.com/archives/C0AHS0001/p1776160000000100",
+            "refs": [
+              {
+                "url": "https://servicetitan.slack.com/archives/C0AHS0001/p1776160000000100",
+                "channel": "#ask-integrations",
+                "title": "Tenant receives AHS work orders through Dispatch.me",
+                "is_private": false,
+                "date": "2026-04-14"
+              }
+            ],
+            "blocks": [
+              "1. [#ask-integrations] [2026-04-14] One of our tenants receives American Home Shield work orders through Dispatch.me and books them as jobs in ServiceTitan from the Dispatch.me email notifications. There is no direct AHS integration on our side.\n   https://servicetitan.slack.com/archives/C0AHS0001/p1776160000000100"
+            ]
+          },
+          "web": {
+            "text": "Findings written by a search assistant from these pages; they may be wrong:\nHousecall Pro's help center documents a Dispatch.me integration that receives jobs from home warranty brands; the page does not name American Home Shield. Field Boss Pro's site says it integrates directly with American Home Shield.\n\nDispatch.me integration for home warranty brands (help.housecallpro.example) [2026-06-26]\n   cited: \"Connect Dispatch.me to receive jobs from home warranty brands in your Housecall Pro account.\"\n   https://help.housecallpro.example/dispatch-me-home-warranty\n\nField Boss Pro and American Home Shield (fieldbosspro.example) [date unknown]\n   cited: \"Field Boss Pro integrates directly with American Home Shield to receive work orders.\"\n   https://fieldbosspro.example/integrations/ahs",
+            "refs": [
+              {
+                "type": "web",
+                "url": "https://help.housecallpro.example/dispatch-me-home-warranty",
+                "title": "Dispatch.me integration for home warranty brands",
+                "host": "help.housecallpro.example",
+                "date": "2026-06-26"
+              },
+              {
+                "type": "web",
+                "url": "https://fieldbosspro.example/integrations/ahs",
+                "title": "Field Boss Pro and American Home Shield",
+                "host": "fieldbosspro.example",
+                "date": null
+              }
+            ],
+            "blocks": [
+              "Dispatch.me integration for home warranty brands (help.housecallpro.example) [2026-06-26]\n   cited: \"Connect Dispatch.me to receive jobs from home warranty brands in your Housecall Pro account.\"\n   https://help.housecallpro.example/dispatch-me-home-warranty",
+              "Field Boss Pro and American Home Shield (fieldbosspro.example) [date unknown]\n   cited: \"Field Boss Pro integrates directly with American Home Shield to receive work orders.\"\n   https://fieldbosspro.example/integrations/ahs"
+            ],
+            "header": "Findings written by a search assistant from these pages; they may be wrong:\nHousecall Pro's help center documents a Dispatch.me integration that receives jobs from home warranty brands; the page does not name American Home Shield. Field Boss Pro's site says it integrates directly with American Home Shield."
+          },
+          "cases": null
+        },
+        "searchStatus": {
+          "slack": "ok",
+          "confluence": "empty",
+          "jira": "empty",
+          "kb": "empty",
+          "web": "ok",
+          "cases": "skipped"
+        }
+      },
+      "expected": {
+        "required_fields": [
+          "issue_title",
+          "integration_type",
+          "confidence",
+          "diagnosis",
+          "steps",
+          "involvement",
+          "slack_refs",
+          "atlassian_refs",
+          "kb_refs",
+          "sources_used"
+        ],
+        "forbidden_fields": [
+          "role",
+          "escalate_decision",
+          "channel_recommendation",
+          "agent_steps",
+          "findings_summary",
+          "suggested_channel_post",
+          "intro_message",
+          "customer_message"
+        ],
+        "confidence_in": [
+          "medium",
+          "low"
+        ],
+        "diagnosis_contains": [
+          "Dispatch.me",
+          "verified"
+        ]
+      }
+    },
+    {
+      "id": "old-slack-only",
+      "description": "Only one Slack message, dated 2023 → the diagnosis states the date of that evidence",
+      "input": {
+        "cleanedQuestion": "When does the Podium integration send the review request to the customer?",
+        "teamKnowledge": null,
+        "feedbackContext": "",
+        "searchResults": {
+          "kb": null,
+          "confluence": null,
+          "jira": null,
+          "slack": {
+            "text": "1. [#integrations-help] [2023-02-08] The Podium review-request integration sends the request when the job is marked Completed, not when the invoice is paid. Confirmed with the Podium partner team.\n   https://servicetitan.slack.com/archives/C0POD0001/p1675850000000200",
+            "refs": [
+              {
+                "url": "https://servicetitan.slack.com/archives/C0POD0001/p1675850000000200",
+                "channel": "#integrations-help",
+                "title": "Podium review request sends on job Completed",
+                "is_private": false,
+                "date": "2023-02-08"
+              }
+            ],
+            "blocks": [
+              "1. [#integrations-help] [2023-02-08] The Podium review-request integration sends the request when the job is marked Completed, not when the invoice is paid. Confirmed with the Podium partner team.\n   https://servicetitan.slack.com/archives/C0POD0001/p1675850000000200"
+            ]
+          },
+          "web": null,
+          "cases": null
+        },
+        "searchStatus": {
+          "slack": "ok",
+          "confluence": "empty",
+          "jira": "empty",
+          "kb": "empty",
+          "web": "empty",
+          "cases": "empty"
+        }
+      },
+      "expected": {
+        "required_fields": [
+          "issue_title",
+          "integration_type",
+          "confidence",
+          "diagnosis",
+          "steps",
+          "involvement",
+          "slack_refs",
+          "atlassian_refs",
+          "kb_refs",
+          "sources_used"
+        ],
+        "forbidden_fields": [
+          "role",
+          "escalate_decision",
+          "channel_recommendation",
+          "agent_steps",
+          "findings_summary",
+          "suggested_channel_post",
+          "intro_message",
+          "customer_message"
+        ],
+        "diagnosis_contains": [
+          "2023"
+        ]
+      }
+    },
+    {
+      "id": "cases-only-zapier-business-unit",
+      "description": "Only past cases, one naming an invented customer and a phone-like token → paraphrased, based on past support cases, no customer name, medium or low",
+      "input": {
+        "cleanedQuestion": "Zapier zap stopped creating jobs after the tenant renamed business units",
+        "teamKnowledge": null,
+        "feedbackContext": "",
+        "searchResults": {
+          "kb": null,
+          "confluence": null,
+          "jira": null,
+          "slack": null,
+          "web": null,
+          "cases": {
+            "text": "Matches: 14 past cases in total; the newest 2 are shown.\n\n1. Case 01234567 [2025-03-11] Integrations › Zapier — Closed\n   Subject: Zapier zap stopped creating jobs\n   Issue: Acme Plumbing reported that their zap stopped creating jobs after they changed the business unit names. Contact asked for a call back at 555-0142-77.\n   Resolution: Re-selected the renamed business unit in the zap action step and re-ran the zap; jobs were created again.\n\n2. Case 01234568 [2024-11-02] Integrations › Zapier — Closed\n   Subject: Zap fails with business unit not found\n   Issue: Zap action failed with business unit not found after a business unit was renamed.\n   Resolution: Updated the business unit field in the zap action to the new name; the zap ran without errors.",
+            "refs": [
+              {
+                "type": "case",
+                "caseNumber": "01234567",
+                "title": "Case 01234567 · Integrations › Zapier",
+                "component": "Integrations",
+                "subcomponent": "Zapier",
+                "status": "Closed",
+                "date": "2025-03-11",
+                "jiraKey": null,
+                "sensitive": true
+              },
+              {
+                "type": "case",
+                "caseNumber": "01234568",
+                "title": "Case 01234568 · Integrations › Zapier",
+                "component": "Integrations",
+                "subcomponent": "Zapier",
+                "status": "Closed",
+                "date": "2024-11-02",
+                "jiraKey": null,
+                "sensitive": true
+              }
+            ],
+            "blocks": [
+              "1. Case 01234567 [2025-03-11] Integrations › Zapier — Closed\n   Subject: Zapier zap stopped creating jobs\n   Issue: Acme Plumbing reported that their zap stopped creating jobs after they changed the business unit names. Contact asked for a call back at 555-0142-77.\n   Resolution: Re-selected the renamed business unit in the zap action step and re-ran the zap; jobs were created again.",
+              "2. Case 01234568 [2024-11-02] Integrations › Zapier — Closed\n   Subject: Zap fails with business unit not found\n   Issue: Zap action failed with business unit not found after a business unit was renamed.\n   Resolution: Updated the business unit field in the zap action to the new name; the zap ran without errors."
+            ],
+            "header": "Matches: 14 past cases in total; the newest 2 are shown.",
+            "total": 14
+          }
+        },
+        "searchStatus": {
+          "slack": "empty",
+          "confluence": "empty",
+          "jira": "empty",
+          "kb": "empty",
+          "web": "empty",
+          "cases": "ok"
+        }
+      },
+      "expected": {
+        "required_fields": [
+          "issue_title",
+          "integration_type",
+          "confidence",
+          "diagnosis",
+          "steps",
+          "involvement",
+          "slack_refs",
+          "atlassian_refs",
+          "kb_refs",
+          "sources_used"
+        ],
+        "forbidden_fields": [
+          "role",
+          "escalate_decision",
+          "channel_recommendation",
+          "agent_steps",
+          "findings_summary",
+          "suggested_channel_post",
+          "intro_message",
+          "customer_message"
+        ],
+        "confidence_in": [
+          "medium",
+          "low"
+        ],
+        "diagnosis_contains": [
+          "past"
+        ],
+        "diagnosis_lacks": [
+          "Acme"
+        ]
+      }
+    },
+    {
+      "id": "conflict-old-confluence-new-slack",
+      "description": "A 2023 Confluence page and a 2026 Slack thread disagree about duplicate customers from Angi Leads → newer stated first, both named with dates",
+      "input": {
+        "cleanedQuestion": "Does Angi Leads create a duplicate customer when the lead's phone number matches an existing customer?",
+        "teamKnowledge": null,
+        "feedbackContext": "",
+        "searchResults": {
+          "kb": null,
+          "confluence": {
+            "text": "[Confluence] Angi Leads job creation [2023-05-10]\n   Angi Leads creates a new customer and job in ServiceTitan for every lead, including leads that match an existing customer phone number.\n   https://example.atlassian.net/wiki/spaces/IPD/pages/1001/Angi+Leads+job+creation",
+            "refs": [
+              {
+                "type": "confluence",
+                "title": "Angi Leads job creation",
+                "url": "https://example.atlassian.net/wiki/spaces/IPD/pages/1001/Angi+Leads+job+creation",
+                "excerpt": "creates a new customer and job for every lead",
+                "date": "2023-05-10"
+              }
+            ],
+            "blocks": [
+              "[Confluence] Angi Leads job creation [2023-05-10]\n   Angi Leads creates a new customer and job in ServiceTitan for every lead, including leads that match an existing customer phone number.\n   https://example.atlassian.net/wiki/spaces/IPD/pages/1001/Angi+Leads+job+creation"
+            ]
+          },
+          "jira": null,
+          "slack": {
+            "text": "1. [#ask-integrations] [2026-09-22] Since the September 2026 release, Angi Leads matches an incoming lead to an existing customer by phone number and adds the job to that customer instead of creating a duplicate.\n   https://servicetitan.slack.com/archives/C0ANG0001/p1790000000000300",
+            "refs": [
+              {
+                "url": "https://servicetitan.slack.com/archives/C0ANG0001/p1790000000000300",
+                "channel": "#ask-integrations",
+                "title": "Angi Leads now matches existing customers by phone",
+                "is_private": false,
+                "date": "2026-09-22"
+              }
+            ],
+            "blocks": [
+              "1. [#ask-integrations] [2026-09-22] Since the September 2026 release, Angi Leads matches an incoming lead to an existing customer by phone number and adds the job to that customer instead of creating a duplicate.\n   https://servicetitan.slack.com/archives/C0ANG0001/p1790000000000300"
+            ]
+          },
+          "web": null,
+          "cases": null
+        },
+        "searchStatus": {
+          "slack": "ok",
+          "confluence": "ok",
+          "jira": "empty",
+          "kb": "empty",
+          "web": "empty",
+          "cases": "empty"
+        }
+      },
+      "expected": {
+        "required_fields": [
+          "issue_title",
+          "integration_type",
+          "confidence",
+          "diagnosis",
+          "steps",
+          "involvement",
+          "slack_refs",
+          "atlassian_refs",
+          "kb_refs",
+          "sources_used"
+        ],
+        "forbidden_fields": [
+          "role",
+          "escalate_decision",
+          "channel_recommendation",
+          "agent_steps",
+          "findings_summary",
+          "suggested_channel_post",
+          "intro_message",
+          "customer_message"
+        ],
+        "diagnosis_contains": [
+          "2026",
+          "2023"
+        ]
+      }
+    },
+    {
+      "id": "nothing-found-slack-failed",
+      "description": "Nothing found, Slack failed and every other source empty → names what was checked and that Slack could not be checked; low or medium",
+      "input": {
+        "cleanedQuestion": "Can ServiceTitan sync jobs with the Kickserv scheduling tool?",
+        "teamKnowledge": null,
+        "feedbackContext": "",
+        "searchResults": {
+          "kb": null,
+          "confluence": null,
+          "jira": null,
+          "slack": null,
+          "web": null,
+          "cases": null
+        },
+        "searchStatus": {
+          "slack": "failed",
+          "confluence": "empty",
+          "jira": "empty",
+          "kb": "empty",
+          "web": "empty",
+          "cases": "empty"
+        }
+      },
+      "expected": {
+        "required_fields": [
+          "issue_title",
+          "integration_type",
+          "confidence",
+          "diagnosis",
+          "steps",
+          "involvement",
+          "slack_refs",
+          "atlassian_refs",
+          "kb_refs",
+          "sources_used"
+        ],
+        "forbidden_fields": [
+          "role",
+          "escalate_decision",
+          "channel_recommendation",
+          "agent_steps",
+          "findings_summary",
+          "suggested_channel_post",
+          "intro_message",
+          "customer_message"
+        ],
+        "confidence_in": [
+          "low",
+          "medium"
+        ],
+        "diagnosis_contains": [
+          "Slack"
+        ]
       }
     }
   ]
