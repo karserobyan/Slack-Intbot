@@ -1,6 +1,6 @@
 # Deep research: read deeper, search wider, check the open web
 
-Date: 2026-12-01. Status: draft for the owner's approval. Nothing here is built yet.
+Date: 2026-12-01. Status: approved by the owner on 2026-12-01, and implemented on branch `feature/deep-research` (not merged). The design below is the proposal as approved; "Implementation notes (2026-12-02)" at the end lists where the code differs.
 
 ## Intent
 
@@ -221,3 +221,14 @@ File layout (a `web-search.js` and a `cases-search.js` beside `kb-search.js` are
 - Run the three fixture runners after the prompt changes; add AHS / Dispatch.me cases, a conflict case (an older doc against a newer Slack report: the newer leads, both dated) and an only-old case (a single 3-year-old Slack message: the answer states its age).
 - Run a set of real questions through the real pipeline and read the cards: the owner's top questions plus AHS, and compare with the 14:04 answer the owner liked. Find at least one real question whose only evidence is old and read its card for the warning.
 - Suite on a clean copy must pass before any PR.
+
+## Implementation notes (2026-12-02)
+
+Where the code differs from the design above, the code is what runs:
+
+- Grounding uses a neutral coverage vocabulary: words about searching and sources ("searched", "found", "nothing", the source names) never count as evidence and are never needed. A diagnosis made only of them is replaced by the honest no-match text, and the coverage is shown by code-owned card lines, including a "Searched: ..." line on that card.
+- Reasoning budget (not in the design): the gateway models use adaptive thinking and thinking tokens count against `max_tokens`, so large prompts could cut an answer off. Every model call now sends `thinking: { type: 'adaptive' }` and `output_config: { effort }`, with effort from `INTBOT_EFFORT` (low, medium or high; default low), and `max_tokens` was raised (Resolver and Reply 6144). A cut-off Resolver or Reply reply fails like a parse failure. Four live questions then took 27 to 40 s in total (Resolver about 10 s), against 41 to 46 s (Resolver 25 to 27 s) before: a small sample.
+- The Confluence page body is read for all 8 hits (one read each, inside the shared 15 s Confluence limit).
+- The research budget trims the lowest-ranked item of the largest source, one item at a time (the first item of each source is never cut, and web text is never trimmed), not "the lowest-ranked material in each source".
+- Case text also reaches the Evaluator, as 400-character condensed lines, besides the Resolver's input.
+- Reply never receives the web or case blocks, but it sees the Resolver's diagnosis and steps, so case-derived wording is kept out of a draft by the Reply prompt and a pattern-based guard, not by construction. The guard also matches "ServiceTitan has not verified" and the host of a web source that is not a ServiceTitan site.

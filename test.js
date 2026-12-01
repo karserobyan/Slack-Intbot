@@ -10502,7 +10502,7 @@ console.log('\n🔹 deep research: hardening');
 console.log('\n🔹 deep research: docs and env');
 {
   const readRepoFile = (path) => readFile(new URL(path, import.meta.url), 'utf-8');
-  const [envExample, readme, setupEnv, appReference, overview, history, skill] = await Promise.all([
+  const [envExample, readme, setupEnv, appReference, overview, history, skill, spec, smokeKbScript] = await Promise.all([
     readRepoFile('./.env.example'),
     readRepoFile('./README.md'),
     readRepoFile('./test/setup-env.js'),
@@ -10510,6 +10510,8 @@ console.log('\n🔹 deep research: docs and env');
     readRepoFile('./docs/functionality-overview.md'),
     readRepoFile('./docs/HISTORY.md'),
     readRepoFile('./.cursor/skills/integrationsbot/SKILL.md'),
+    readRepoFile('./docs/superpowers/specs/2026-12-01-deep-research-design.md'),
+    readRepoFile('./scripts/smoke-kb-search.js'),
   ]);
   const between = (text, start, end) => {
     const from = text.indexOf(start);
@@ -10577,6 +10579,69 @@ console.log('\n🔹 deep research: docs and env');
   assert(history.includes('### 2026-12-01 — Deep research'), 'docs: HISTORY has a dated deep-research entry');
   assert(skill.includes('src/claude/web-search.js') && skill.includes('src/claude/freshness.js'), 'docs: SKILL.md lists the new search and freshness files');
   assert(!skill.includes('The modal shows only what is in that value'), 'docs: SKILL.md no longer says the Sources modal shows only the button value');
+
+  assert(!skill.includes('The Sources modal shows the same title cut to 60 characters') && !/same title cut to 60/.test(skill), 'docs: SKILL.md no longer says the Sources popup cuts a title to 60 characters');
+  assert(/shows the full title[^.]*only the button-value fallback cuts titles to 60 characters/.test(skill), 'docs: SKILL.md says only the button-value fallback cuts titles to 60 characters');
+
+  const replyStatement = "Reply never receives the web or case blocks; it sees the Resolver's diagnosis and steps, so keeping case-derived wording out of a draft rests on the Reply prompt and the pattern-based draft guard.";
+  const occurrences = (text, part) => text.split(part).length - 1;
+  for (const [label, text] of [['README', readme], ['the functionality overview', overview], ['SKILL.md', skill]]) {
+    assert(occurrences(text, replyStatement) === 1, `docs: ${label} states the Reply privacy mechanism once, in the agreed words`);
+  }
+  for (const [label, text, absolute] of [
+    ['README', readme, ['Web and past-case text is never sent to the customer draft']],
+    ['the functionality overview', overview, [
+      'Where case text does not go', 'no case text reaches a customer draft', 'Reply never receives open-web or past-case text',
+      'The Reply stage never receives web text', 'the customer draft (Reply never receives it',
+    ]],
+    ['SKILL.md', skill, ['It never receives web or past-case text', 'never go into the knowledge file, the quality layer or a customer draft']],
+    ['APP-REFERENCE', appReference, ['third-party text, never sent to Reply', 'never sent to Reply, the knowledge file, the quality layer or the auto-answer watcher', '(no web or case text in its input)']],
+  ]) {
+    for (const phrase of absolute) assert(!text.includes(phrase), `docs: ${label} no longer says "${phrase}"`);
+  }
+  assert(/nomination takes its steps from (the|that) Resolver/.test(skill) && /nomination takes its steps from (the|that) Resolver/.test(overview), 'docs: SKILL.md and the overview say a nomination takes its steps from Resolver text');
+  assert(/`\[kb\]` auto-save writes help-center refs only/.test(overview) && /auto-answer watcher \(it never searches cases\)/.test(overview) && /reads Slack, Atlassian and help-center refs only/.test(overview), 'docs: the overview keeps the knowledge-file, quality-layer and auto-answer statements');
+
+  const scrubLines = [between(overview, '- **The query:** Intake writes a short keyword', '- **Results:**'), between(overview, '- **Scrubbing:**', '- **Refs:**')];
+  assert(scrubLines.every((line) => line !== '' && line.includes('IPv4 addresses') && !line.includes('IP addresses')), 'docs: the overview scrub lines say IPv4 addresses');
+  const scrubRow = appReference.split('\n').find((line) => line.startsWith('| `src/utils/scrub.js` |')) ?? '';
+  assert(scrubRow.includes('IPv4 addresses') && !scrubRow.includes('IP addresses'), 'docs: the APP-REFERENCE scrub.js row says IPv4 addresses');
+  assert(/IPv6/.test(between(overview, '## 16. Known limits', '## Summary in one paragraph')), 'docs: the overview known limits name the IPv6 gap in the scrub');
+
+  assert(!overview.includes('inside the per-source caps. The research budget (§5) is then applied.') && /whether or not round 2 ran/.test(between(overview, '4. **Research, round 2:**', '5. **Resolver**')), 'docs: the overview says the research budget runs after the rounds even without round 2');
+  assert(history.includes('I need perfect answers, with all the caveats') && spec.includes('I need perfect answers, with all the caveats'), 'docs: HISTORY quotes the owner wording the design spec recorded');
+  assert(!history.includes('8 of every other source') && /open web[^.]*up to 3 searches[^.]*10 results/.test(history), 'docs: HISTORY gives the open web its own limits');
+  const webRow = envTable.split('\n').find((line) => line.startsWith('| `WEB_SEARCH_ENABLED` |')) ?? '';
+  assert(/on by default/i.test(webRow) && /gateway owner/.test(webRow), 'docs: the README WEB_SEARCH_ENABLED row says on by default and the gateway owner has not confirmed');
+  assert(/full-layout/.test(between(overview, '- **What was checked, one click away:**', '- **The Resolver sees')), 'docs: the overview says full-layout cards have no What was checked section');
+  const sourcesBullets = between(overview, '- **🔍 Sources** opens a popup.', '- **👎 Wrong Answer**');
+  assert(sourcesBullets !== '' && !sourcesBullets.includes('Each row ends with its short date') && /date before (its|the) status/.test(sourcesBullets) && /card id only for a stored/.test(sourcesBullets), 'docs: the overview describes case-row order and when the fallback value carries a card id');
+  assert(/no content list/.test(between(overview, '- **Status:** `skipped` (switched off', '### Past support cases')), 'docs: the overview counts a web reply with no content list as failed');
+
+  assert(/`includeWeb`/.test(appReference) && /`includeCases`/.test(appReference) && !appReference.includes('keep it out of Reply (`runReply` options)'), 'docs: the APP-REFERENCE recipe names the Reply switches');
+  for (const name of ['ALT_QUERY_SOURCES', 'ROUND2_SOURCES', 'DATED_REF_FIELDS', 'KNOWN_TOOLS', 'TOOL_LABEL']) {
+    assert(appReference.includes(`\`${name}\``), `docs: the APP-REFERENCE recipe names ${name}`);
+  }
+  for (const stale of ['`handleQuery`, :161)', '| index.js:235 |', 'atlassian-search.js:24;', 'answerer.js:8, pipeline.js:12', 'pipeline.js:155, 226-233', 'has not been updated']) {
+    assert(!appReference.includes(stale), `docs: APP-REFERENCE no longer says "${stale}"`);
+  }
+
+  const effortRow = (text) => text.split('\n').find((line) => line.startsWith('| `INTBOT_EFFORT` |')) ?? '';
+  const effortMentions = envExample.split('\n').filter((line) => line.includes('INTBOT_EFFORT'));
+  assert(effortMentions.length > 0 && effortMentions.every((line) => line.startsWith('#')), 'docs: .env.example names INTBOT_EFFORT only in comments');
+  for (const [label, text] of [['the README environment table', envTable], ['APP-REFERENCE', appReference]]) {
+    const row = effortRow(text);
+    assert(row !== '' && /low/.test(row) && /medium/.test(row) && /high/.test(row), `docs: ${label} has an INTBOT_EFFORT row naming low, medium and high`);
+  }
+  const reasoning = between(overview, '### Reasoning budget', '### Confidence caps');
+  assert(reasoning !== '' && /INTBOT_EFFORT/.test(reasoning) && /adaptive/.test(reasoning) && /output truncated at max_tokens/.test(reasoning) && /practical ceiling/.test(reasoning) && /output_config/.test(reasoning), 'docs: the overview has a Reasoning budget section');
+  for (const size of ['2048', '6144', '512', '2500']) assert(reasoning.includes(size), `docs: the overview Reasoning budget section lists max_tokens ${size}`);
+  assert(!overview.includes('took about 45 s in total') && /27 to 40 s/.test(overview) && /41 to 46 s/.test(overview), 'docs: the overview timing statement is the post-change measurement');
+  assert(!skill.includes('Opus, adaptive thinking, or streaming') && /INTBOT_EFFORT/.test(skill), 'docs: SKILL.md no longer forbids adaptive thinking and names INTBOT_EFFORT');
+  assert(!appReference.includes('max_tokens 4096') && !appReference.includes('max_tokens 128)') && appReference.includes('`reasoningOptions`') && appReference.includes('`EFFORT_VALUES`'), 'docs: APP-REFERENCE has the current max_tokens values and the anthropic-config exports');
+
+  assert(!spec.includes('Nothing here is built yet') && /approved by the owner on 2026-12-01/.test(spec) && spec.includes('Implementation notes (2026-12-02)'), 'docs: the design spec status line and implementation notes are current');
+  assert(smokeKbScript.includes('...reasoningOptions()') && smokeKbScript.includes('max_tokens: 2048') && smokeKbScript.includes('reasoningOptions } from'), 'docs: the help-center smoke script sends the production reasoning options and max_tokens');
 }
 
 import { reasoningOptions, EFFORT_VALUES } from './src/claude/anthropic-config.js';
