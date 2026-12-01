@@ -9659,6 +9659,536 @@ console.log('\n🔹 deep research: pipeline assembly');
   }
 }
 
+console.log('\n🔹 deep research: card');
+{
+  const { webLink } = await import('./src/slack/mrkdwn.js');
+  const { noticeBlocks } = await import('./src/slack/blocks.js');
+  const { sourcesModalView } = await import('./src/slack/card-modals.js');
+  const { SOURCE_LABELS, SOURCE_SCOPES } = await import('./src/claude/coverage.js');
+  const { freshnessLine } = await import('./src/claude/freshness.js');
+  const storedIds = [];
+  const remember = (view) => {
+    const id = rememberCard(view);
+    storedIds.push(id);
+    return id;
+  };
+  const section = async (label, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      assert(false, `card: ${label} ran without throwing (${err?.message})`);
+    }
+  };
+
+  const ctxTexts = (blocks) => blocks.filter(b => b.type === 'context').flatMap(b => b.elements.map(e => e.text));
+  const warnTexts = (blocks) => ctxTexts(blocks).filter(t => t.startsWith('⚠️'));
+  const sectionIndex = (blocks, prefix) => blocks.findIndex(b => b.type === 'section' && b.text.text.startsWith(prefix));
+  const contextIndex = (blocks, prefix) => blocks.findIndex(b => b.type === 'context' && b.elements[0].text.startsWith(prefix));
+  const modalSections = (modal) => modal.blocks.filter(b => b.type === 'section').map(b => b.text.text);
+  const rowsUnder = (modal, header) => {
+    const texts = modalSections(modal);
+    const start = texts.findIndex(t => t.startsWith(header));
+    if (start === -1) return null;
+    const rows = [];
+    for (let i = start + 1; i < texts.length && texts[i].startsWith('• '); i++) rows.push(texts[i]);
+    return rows;
+  };
+  const coverageOf = (statuses = {}, counts = {}, extra = {}) => Object.keys(SOURCE_LABELS).map(source => ({
+    source,
+    label: SOURCE_LABELS[source],
+    status: statuses[source] ?? 'ok',
+    count: counts[source] ?? 3,
+    scope: SOURCE_SCOPES[source],
+    ...(extra[source] ?? {}),
+  }));
+
+  const OLD = { newest: '2023-03-05', level: 'very-old', dated: 2, undated: 1 };
+  const AGING = { newest: '2025-06-01', level: 'old', dated: 1, undated: 0 };
+  const FRESH = { newest: '2026-11-20', level: 'ok', dated: 1, undated: 0 };
+  const SLACK_FAILED = coverageOf({ slack: 'failed' });
+  const COULD_NOT_CHECK_SLACK = '⚠️ Could not check: Slack. The answer may be missing something from it.';
+
+  const guideBase = { ...intentBase, _intent: 'how-to' };
+  const answerBase = { ...intentBase, _intent: 'troubleshooting' };
+  const legacyBase = { ...sampleJson, _originalQuery: 'Zapier?' };
+  const handoffBase = (extra = {}) => ({
+    ...sampleJson,
+    diagnosis: UNGROUNDED_DIAGNOSIS,
+    steps: [{ num: 1, title: 'Hand off the question', detail: UNGROUNDED_STEP, tag: 'escalate' }],
+    slack_refs: [],
+    atlassian_refs: [],
+    kb_refs: [],
+    _originalQuery: 'Does AHS work with Dispatch.me?',
+    ...extra,
+  });
+  const SEARCHED_COVERAGE = coverageOf({ confluence: 'empty', cases: 'skipped' }, { slack: 10, confluence: 0, jira: 8, kb: 8, web: 10, cases: 0 });
+  const SEARCHED_LINE = 'Searched: Slack (10), Confluence (0), Jira (8), Help center (8), Open web (10) · nothing relevant found';
+
+  const slackRef = (i, date) => ({ url: `https://servicetitan.slack.com/archives/C1/p${i}`, channel: '#ask-integrations', title: `Slack thread ${i}`, ...(date ? { date } : {}) });
+  const atlRef = (i, date) => ({ type: i % 2 ? 'jira' : 'confluence', url: `https://servicetitan.atlassian.net/browse/INT-${i}`, title: `Atlassian page ${i}`, ...(date ? { date } : {}) });
+  const kbRef = (i, date) => ({ url: `https://help.servicetitan.com/hc/articles/${i}`, title: `Help article ${i}`, snippet: `snippet ${i}`, ...(date ? { date } : {}) });
+  const webRef = (i, date) => ({ type: 'web', url: `https://community.example.org/p${i}`, title: `Community post ${i}`, host: 'community.example.org', date: date ?? null });
+  const caseRef = (i, date = '2025-03-10') => ({ type: 'case', caseNumber: `0123456${i}`, title: `Case 0123456${i} · Integrations › Zapier`, component: 'Integrations', subcomponent: 'Zapier', status: 'Solved', date, jiraKey: null, sensitive: true });
+  const many = (make, n = 30) => Array.from({ length: n }, (_, i) => make(i));
+
+  try {
+    await section('webLink', () => {
+      assert(webLink('https://example.com/a|b', 'label') === '<https://example.com/a%7Cb|label>', 'webLink: a | in the href becomes %7C');
+      assert(webLink('https://example.com/docs?x=1', 'Docs') === '<https://example.com/docs?x=1|Docs>', 'webLink: an https URL becomes a Slack link');
+      assert(webLink('https://example.com', 'Home') === '<https://example.com/|Home>', 'webLink: a bare host gets the slash the URL parser adds');
+      assert(webLink('HTTPS://Example.COM/A', 'L') === '<https://example.com/A|L>', 'webLink: scheme and host are normalised');
+      for (const [url, why] of [
+        ['http://example.com/a', 'http'],
+        ['javascript:alert(1)', 'javascript:'],
+        ['data:text/html,hi', 'data:'],
+        ['https://user:pw@example.com/a', 'a username and password'],
+        ['https://user@example.com/a', 'a username'],
+        ['https://127.0.0.1/a', 'an IPv4 host'],
+        ['https://2130706433/a', 'a decimal IPv4 host'],
+        ['https://[::1]/a', 'an IPv6 host'],
+        ['https://localhost/a', 'localhost'],
+        ['https://localhost./a', 'localhost with a trailing dot'],
+        ['https://intranet.local/a', 'a .local host'],
+        ['https://wiki.internal/a', 'a .internal host'],
+        ['https://intranet/a', 'a host without a dot'],
+        ['https://example.com/a b', 'whitespace'],
+        [' https://example.com/a', 'leading whitespace'],
+        ['https://example.com/<x>', 'angle brackets'],
+        ['not a url', 'text that is not a URL'],
+        [undefined, 'no URL'],
+        [null, 'a null URL'],
+      ]) {
+        assert(webLink(url, 'Plain <b>') === 'Plain &lt;b&gt;', `webLink: ${why} returns the escaped label only`);
+      }
+      assert(webLink('https://example.com/', '<@U1> & <!channel>') === '<https://example.com/|&lt;@U1&gt; &amp; &lt;!channel&gt;>', 'webLink: a label with <@U1> or <!channel> stays escaped inside the link');
+      assert(webLink('http://example.com/', '<!channel>') === '&lt;!channel&gt;', 'webLink: an unlinked label with <!channel> stays escaped');
+      assert(safeSlackLink('https://example.com/a', 'x') === 'x', 'webLink: safeSlackLink and its allowlist are unchanged');
+    });
+
+    await section('noticeBlocks', () => {
+      assert.deepEqual(noticeBlocks(undefined), [], 'noticeBlocks: undefined data gives no block');
+      assert.deepEqual(noticeBlocks(null), [], 'noticeBlocks: null data gives no block');
+      assert.deepEqual(noticeBlocks({}), [], 'noticeBlocks: data with neither field gives no block');
+      assert.deepEqual(noticeBlocks({ _freshness: FRESH, _coverage: coverageOf() }), [], 'noticeBlocks: an ok freshness and a healthy coverage give no block');
+      assert.deepEqual(noticeBlocks({ _coverage: coverageOf({ jira: 'empty', web: 'skipped', cases: 'skipped' }) }), [], 'noticeBlocks: empty and skipped sources stay quiet');
+      for (const odd of ['bad', 5, true, [], {}, { level: 'old' }, { level: 'very-old', newest: 'not-a-date' }, { level: 'fresh', newest: '2023-03-05' }]) {
+        assert.deepEqual(noticeBlocks({ _freshness: odd }), [], `noticeBlocks: an odd _freshness (${JSON.stringify(odd)}) gives no block`);
+      }
+      for (const odd of ['x', 5, {}, null, [null, 5, 'x']]) {
+        assert.deepEqual(noticeBlocks({ _coverage: odd }), [], `noticeBlocks: an odd _coverage (${JSON.stringify(odd)}) gives no block`);
+      }
+      const both = noticeBlocks({ _freshness: OLD, _coverage: SLACK_FAILED });
+      assert(both.length === 2 && both.every(b => b.type === 'context' && b.elements.length === 1 && b.elements[0].type === 'mrkdwn'), 'noticeBlocks: both lines are two context blocks');
+      assert(both[0].elements[0].text === freshnessLine(OLD) && both[0].elements[0].text.includes('Mar 2023'), 'noticeBlocks: the freshness line comes first and comes from freshnessLine');
+      assert(both[1].elements[0].text === COULD_NOT_CHECK_SLACK, 'noticeBlocks: the could-not-check line names Slack');
+      assert(noticeBlocks({ _freshness: AGING }).length === 1 && noticeBlocks({ _freshness: AGING })[0].elements[0].text.includes('Jun 2025'), 'noticeBlocks: a level old gives the freshness line');
+      assert(noticeBlocks({ _coverage: coverageOf({ slack: 'failed', confluence: 'failed' }) })[0].elements[0].text === '⚠️ Could not check: Slack, Confluence. The answer may be missing something from them.', 'noticeBlocks: two failed sources are named together');
+      assert(noticeBlocks({ _coverage: coverageOf({ slack: 'skipped', jira: 'empty' }) }).length === 0, 'noticeBlocks: skipped and empty never produce a line');
+    });
+
+    await section('card lines in every builder', () => {
+      const withBoth = (base) => ({ ...base, _freshness: OLD, _coverage: SLACK_FAILED });
+      for (const [name, base] of [['guide card', guideBase], ['answer card', answerBase], ['legacy card', legacyBase]]) {
+        const plain = buildResponseBlocks(base);
+        const blocks = buildResponseBlocks(withBoth(base));
+        assert(warnTexts(blocks).length === 2, `${name}: both warning lines are on the card`);
+        assert(warnTexts(blocks)[0].includes('Mar 2023') && warnTexts(blocks)[1] === COULD_NOT_CHECK_SLACK, `${name}: the freshness line (Mar 2023) comes first, then the could-not-check line`);
+        assert(blocks.length === plain.length + 2, `${name}: both lines add exactly two blocks`);
+        assert(blocks.length <= 50, `${name}: still within 50 blocks`);
+        assert(warnTexts(plain).length === 0, `${name}: no warning without the fields`);
+        assert(JSON.stringify(buildResponseBlocks({ ...base, _freshness: FRESH, _coverage: coverageOf() })) === JSON.stringify(plain), `${name}: an ok freshness and a healthy coverage leave the card unchanged`);
+        assert(JSON.stringify(buildResponseBlocks({ ...base, _freshness: { ...OLD, level: 'ok' } })) === JSON.stringify(plain), `${name}: level ok adds no block`);
+        assert(JSON.stringify(buildResponseBlocks({ ...base, _coverage: coverageOf({ jira: 'empty', web: 'skipped', cases: 'skipped' }) })) === JSON.stringify(plain), `${name}: only empty and skipped sources add no block`);
+        assert(buildResponseBlocks({ ...base, _freshness: AGING }).length === plain.length + 1, `${name}: the freshness line alone adds one block`);
+        assert(buildResponseBlocks({ ...base, _coverage: SLACK_FAILED }).length === plain.length + 1, `${name}: the could-not-check line alone adds one block`);
+      }
+
+      const guide = buildResponseBlocks(withBoth(guideBase));
+      const answerAt = sectionIndex(guide, '*Answer*');
+      const stepsAt = sectionIndex(guide, '*Steps*');
+      assert(contextIndex(guide, '⚠️ The newest') === answerAt + 1 && contextIndex(guide, '⚠️ Could not') === answerAt + 2 && stepsAt === answerAt + 3, 'guide card: the lines sit after the Answer section and before the Steps');
+      const answer = buildResponseBlocks(withBoth(answerBase));
+      assert(contextIndex(answer, '⚠️ Could not') === sectionIndex(answer, '*Answer*') + 2 && sectionIndex(answer, '*Next steps*') === sectionIndex(answer, '*Answer*') + 3, 'answer card: the lines sit after the Answer section and before the Next steps');
+      const legacy = buildResponseBlocks(withBoth(legacyBase));
+      assert(contextIndex(legacy, '⚠️ The newest') === sectionIndex(legacy, '*Research*') + 1 && contextIndex(legacy, '⚠️ Could not') === sectionIndex(legacy, '*Research*') + 2 && sectionIndex(legacy, '*What to do*') === sectionIndex(legacy, '*Research*') + 3, 'legacy card: the lines sit after the Research summary and before the steps');
+
+      const thread = buildThreadReplyBlocks(withBoth(sampleJson));
+      assert(thread.length === 3 && thread[0].type === 'section' && thread[1].elements[0].text.includes('Mar 2023') && thread[2].elements[0].text === COULD_NOT_CHECK_SLACK, 'thread reply: the section, then the freshness line, then the could-not-check line');
+      assert(buildThreadReplyBlocks(sampleJson).length === 1, 'thread reply: no extra block without the fields');
+      assert(buildThreadReplyBlocks({ ...sampleJson, _freshness: FRESH, _coverage: coverageOf() }).length === 1, 'thread reply: an ok freshness and a healthy coverage add no block');
+
+      const autoArgs = (result) => ({ originalUrl: 'https://servicetitan.slack.com/archives/C1/p1', sourceChannelId: 'C1', originalUserId: 'U1', query: 'How does Zapier connect?', result });
+      const plainAuto = buildAutoAnswerBlocks(autoArgs(sampleJson));
+      const auto = buildAutoAnswerBlocks(autoArgs(withBoth(sampleJson)));
+      const researchAt = sectionIndex(auto, '*Research*');
+      assert(warnTexts(auto).length === 2 && contextIndex(auto, '⚠️ The newest') === researchAt + 1 && contextIndex(auto, '⚠️ Could not') === researchAt + 2, 'auto-answer: both lines sit right after the Research summary');
+      assert(auto.length === plainAuto.length + 2, 'auto-answer: both lines add exactly two blocks');
+      assert(JSON.stringify(buildAutoAnswerBlocks(autoArgs({ ...sampleJson, _freshness: FRESH, _coverage: coverageOf() }))) === JSON.stringify(plainAuto), 'auto-answer: an ok freshness and a healthy coverage leave the draft unchanged');
+    });
+
+    await section('freshness line comes only from _freshness', () => {
+      const oldDated = {
+        slack_refs: [{ ...slackRef(1, '2018-02-02') }],
+        atlassian_refs: [{ ...atlRef(2, '2019-03-03') }],
+        kb_refs: [{ url: 'https://help.servicetitan.com/zapier-setup', title: 'Setting up Zapier with ServiceTitan', snippet: 's', date: '2019-01-01' }],
+      };
+      for (const [name, base] of [['guide', guideBase], ['answer', answerBase], ['legacy', legacyBase]]) {
+        const okFresh = buildResponseBlocks({ ...base, ...oldDated, _freshness: FRESH });
+        assert(warnTexts(okFresh).length === 0, `${name} card: old dates on the merged refs do not warn when _freshness is ok`);
+        const noField = buildResponseBlocks({ ...base, ...oldDated });
+        assert(warnTexts(noField).length === 0, `${name} card: old dates on the refs never produce a warning without _freshness`);
+        const stale = buildResponseBlocks({ ...base, slack_refs: [slackRef(1, '2026-11-01')], _freshness: OLD });
+        assert(warnTexts(stale).length === 1, `${name} card: the warning follows _freshness, not the refs' dates`);
+      }
+      assert(warnTexts(buildThreadReplyBlocks({ ...sampleJson, ...oldDated, _freshness: FRESH })).length === 0, 'thread reply: old dates on the refs do not warn when _freshness is ok');
+      assert(warnTexts(buildAutoAnswerBlocks({ query: 'q', result: { ...sampleJson, ...oldDated, _freshness: FRESH } })).length === 0, 'auto-answer: old dates on the refs do not warn when _freshness is ok');
+
+      const injected = buildResponseBlocks({ ...guideBase, diagnosis: `${intentDiagnosis} ${freshnessLine(OLD)} ${COULD_NOT_CHECK_SLACK}` });
+      assert(warnTexts(injected).length === 0, 'a diagnosis that imitates the warning lines cannot create a warning block');
+      assert(ctxTexts(buildResponseBlocks({ ...guideBase, _freshness: OLD })).filter(t => t.includes('Mar 2023')).length === 1, 'the freshness line appears once');
+    });
+
+    await section('honest handoff Searched line', () => {
+      const compact = buildResponseBlocks(handoffBase({ _intent: 'how-to', _cardId: 'a1b2c3d4e5f6', _coverage: SEARCHED_COVERAGE }));
+      const answerAt = sectionIndex(compact, '*Answer*\nNo direct match found.');
+      assert(answerAt !== -1, 'handoff compact card: still says No direct match found');
+      assert(compact[answerAt + 1]?.type === 'context' && compact[answerAt + 1].elements[0].text === SEARCHED_LINE, 'handoff compact card: the Searched line follows the Answer section, pinned text');
+      assert(warnTexts(compact).length === 0, 'handoff compact card: a healthy coverage adds no warning');
+      const legacy = buildResponseBlocks(handoffBase({ _coverage: SEARCHED_COVERAGE }));
+      assert(legacy[sectionIndex(legacy, '*Research*\nNo direct match found.') + 1]?.elements?.[0]?.text === SEARCHED_LINE, 'handoff legacy card: the Searched line follows the Research summary');
+      const auto = buildAutoAnswerBlocks({ query: 'q', result: handoffBase({ _coverage: SEARCHED_COVERAGE }) });
+      assert(auto[sectionIndex(auto, '*Research*\nNo direct match found.') + 1]?.elements?.[0]?.text === SEARCHED_LINE, 'handoff auto-answer: the Searched line follows the Research summary');
+
+      const withFailed = buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: coverageOf({ slack: 'failed', confluence: 'empty', cases: 'skipped' }, { slack: 0, confluence: 0, jira: 8, kb: 8, web: 10 }) }));
+      const searched = ctxTexts(withFailed).find(t => t.startsWith('Searched:'));
+      assert(searched === 'Searched: Confluence (0), Jira (8), Help center (8), Open web (10) · nothing relevant found', 'handoff: a failed source is not listed as searched');
+      assert(ctxTexts(withFailed).includes(COULD_NOT_CHECK_SLACK), 'handoff: the failed source shows in the could-not-check line');
+      assert(!searched.includes('Past cases'), 'handoff: a skipped source is not listed as searched');
+      assert(contextIndex(withFailed, 'Searched:') < contextIndex(withFailed, '⚠️ Could not'), 'handoff: the Searched line comes before the warning lines');
+
+      const none = buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: coverageOf({ slack: 'failed', confluence: 'failed', jira: 'skipped', kb: 'skipped', web: 'skipped', cases: 'skipped' }) }));
+      assert(!ctxTexts(none).some(t => t.startsWith('Searched:')), 'handoff: no row ok or empty means no Searched line');
+      const everyStatus = (status) => coverageOf(Object.fromEntries(Object.keys(SOURCE_LABELS).map(source => [source, status])), { slack: 0, confluence: 0, jira: 0, kb: 0, web: 0, cases: 0 });
+      const allFailed = buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: everyStatus('failed') }));
+      assert(ctxTexts(allFailed).includes('⚠️ Could not check: Slack, Confluence, Jira, Help center, Open web, Past cases. The answer may be missing something from them.'), 'every source failed: the could-not-check line names all six');
+      assert(!ctxTexts(allFailed).some(t => t.startsWith('Searched:')) && sectionIndex(allFailed, '*Answer*\nNo direct match found.') !== -1, 'every source failed: no Searched line, and the card still says No direct match found');
+      const allEmpty = buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: everyStatus('empty') }));
+      assert(ctxTexts(allEmpty).includes('Searched: Slack (0), Confluence (0), Jira (0), Help center (0), Open web (0), Past cases (0) · nothing relevant found') && warnTexts(allEmpty).length === 0, 'all-empty research: the Searched line lists every source and nothing is flagged as failed');
+      assert(!ctxTexts(buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: [] }))).some(t => t.startsWith('Searched:')), 'handoff: an empty coverage array adds no Searched line');
+      assert(!ctxTexts(buildResponseBlocks(handoffBase({ _intent: 'how-to' }))).some(t => t.startsWith('Searched:')), 'handoff: no coverage field adds no Searched line');
+      assert(!ctxTexts(buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: 'x' }))).some(t => t.startsWith('Searched:')), 'handoff: a non-array coverage adds no Searched line');
+      assert(!ctxTexts(buildResponseBlocks({ ...guideBase, _coverage: SEARCHED_COVERAGE })).some(t => t.startsWith('Searched:')), 'a normal answer never shows the Searched line');
+      assert(!ctxTexts(buildResponseBlocks({ ...legacyBase, _coverage: SEARCHED_COVERAGE })).some(t => t.startsWith('Searched:')), 'a normal legacy answer never shows the Searched line');
+      assert(!ctxTexts(buildThreadReplyBlocks(handoffBase({ _coverage: SEARCHED_COVERAGE }))).some(t => t.startsWith('Searched:')), 'a thread reply has no Searched line');
+
+      const hostile = buildResponseBlocks(handoffBase({ _intent: 'how-to', _coverage: [{ source: 'slack', label: '<!channel> & <@U1>', status: 'ok', count: 2 }] }));
+      const hostileLine = ctxTexts(hostile).find(t => t.startsWith('Searched:'));
+      assert(hostileLine === 'Searched: &lt;!channel&gt; &amp; &lt;@U1&gt; (2) · nothing relevant found', 'handoff: a row label is escaped');
+    });
+
+    await section('real articles only', () => {
+      const text = (data) => buildThreadReplyBlocks(data)[0].text.text;
+      const withRef = (title, ref, kind = 'kb_refs') => ({ diagnosis: `Read ${title} first. ServiceTitan needs API access.`, slack_refs: [], atlassian_refs: [], kb_refs: [], [kind]: [ref] });
+      const bad = [
+        ['the site root', 'ServiceTitan', { url: 'https://help.servicetitan.com/', title: 'ServiceTitan' }],
+        ['the site root without the slash', 'ServiceTitan', { url: 'https://help.servicetitan.com', title: 'ServiceTitan' }],
+        ['the site root with a longer title', 'ServiceTitan Help Center', { url: 'https://help.servicetitan.com/', title: 'ServiceTitan Help Center' }],
+        ['the site root with a query', 'Zapier setup guide', { url: 'https://help.servicetitan.com/?q=zapier', title: 'Zapier setup guide' }],
+        ['the brand title on a deep path', 'ServiceTitan', { url: 'https://help.servicetitan.com/hc/articles/1-home', title: 'ServiceTitan' }],
+        ['the brand title in other case and spacing', 'servicetitan', { url: 'https://help.servicetitan.com/hc/articles/1-home', title: '  servicetitan ' }],
+      ];
+      for (const [why, title, ref] of bad) {
+        const data = withRef(title, ref);
+        assert(text(data) === escapeMrkdwn(data.diagnosis), `${why}: the KB ref is not a link target in a reply`);
+      }
+      const rootAtlassian = withRef('ServiceTitan', { type: 'confluence', url: 'https://servicetitan.atlassian.net/', title: 'ServiceTitan' }, 'atlassian_refs');
+      assert(text(rootAtlassian) === escapeMrkdwn(rootAtlassian.diagnosis), 'an Atlassian ref at the site root is not a link target');
+
+      const brandThenReal = {
+        diagnosis: 'ServiceTitan needs API access enabled for Zapier. See the Zapier setup guide.',
+        slack_refs: [],
+        atlassian_refs: [],
+        kb_refs: [
+          { url: 'https://help.servicetitan.com/', title: 'ServiceTitan' },
+          { url: 'https://help.servicetitan.com/hc/articles/1-zapier-setup', title: 'Zapier setup guide' },
+        ],
+      };
+      assert(text(brandThenReal) === 'ServiceTitan needs API access enabled for Zapier. See the <https://help.servicetitan.com/hc/articles/1-zapier-setup|Zapier setup guide>.', 'only the word "ServiceTitan" stays plain: a real article titled Zapier setup guide still links');
+      const compactReal = buildResponseBlocks({ ...guideBase, ...brandThenReal, diagnosis: `${brandThenReal.diagnosis} Then reconnect.`, steps: [] });
+      assert(!JSON.stringify(compactReal).includes('help.servicetitan.com/|'), 'the compact card never links the help-center home page');
+      assert(sectionIndex(compactReal, '*Answer*\nServiceTitan needs API access enabled for Zapier.') !== -1, 'the compact card keeps the word ServiceTitan plain');
+      const legacyReal = buildResponseBlocks({ ...legacyBase, ...brandThenReal });
+      assert(!JSON.stringify(legacyReal).includes('help.servicetitan.com/|'), 'the legacy card never links the help-center home page');
+
+      const rootGuide = buildResponseBlocks({ ...guideBase, kb_refs: [{ url: 'https://help.servicetitan.com/', title: 'Setting up Zapier with ServiceTitan' }], atlassian_refs: [] });
+      assert(sectionIndex(rootGuide, '*Start here*') === -1, 'pickGuide: a ref at the site root is never the Start here guide');
+      const brandGuide = buildResponseBlocks({ ...guideBase, diagnosis: 'Use the Zapier setup guide for ServiceTitan. Then reconnect.', kb_refs: [{ url: 'https://help.servicetitan.com/hc/articles/9', title: 'Zapier setup guide for ServiceTitan' }], atlassian_refs: [] });
+      assert(sectionIndex(brandGuide, '*Start here*\n<https://help.servicetitan.com/hc/articles/9|Zapier setup guide for ServiceTitan>') !== -1, 'pickGuide: a real article still becomes the Start here guide');
+      const rootConfluence = buildResponseBlocks({ ...guideBase, kb_refs: [], atlassian_refs: [{ type: 'confluence', url: 'https://servicetitan.atlassian.net', title: 'Setting up Zapier with ServiceTitan' }] });
+      assert(sectionIndex(rootConfluence, '*Start here*') === -1, 'pickGuide: a Confluence ref at the site root is never the Start here guide');
+
+      const onlyRoot = buildResponseBlocks({ ...guideBase, diagnosis: 'No link here.', steps: [], slack_refs: [], atlassian_refs: [], kb_refs: [{ url: 'https://help.servicetitan.com/', title: 'ServiceTitan' }] });
+      assert(!ctxTexts(onlyRoot).some(t => t.startsWith('Sources:')), 'the Sources fallback line skips a site-root ref');
+      assert(cardButton(onlyRoot, 'view_sources_modal') !== undefined, 'the Sources button still lists the root ref');
+    });
+
+    await section('Sources modal groups, dates and caps', () => {
+      const modal = buildSourcesModal({
+        diagnosis: 'Why it happens.',
+        slack_refs: many(slackRef, 10).map((r, i) => (i === 0 ? { ...r, date: '2023-03-05' } : r)),
+        atlassian_refs: many(atlRef, 16),
+        kb_refs: many(kbRef, 8),
+        web_refs: many(webRef, 10).map((r, i) => (i === 0 ? { ...r, date: '2024-11-20' } : r)),
+        case_refs: many(caseRef, 8),
+        _coverage: coverageOf({}, { slack: 10, confluence: 8, jira: 8, kb: 8, web: 10, cases: 8 }, { cases: { total: 69 } }),
+      });
+      assert(modal.blocks.length <= 100, `modal: ${modal.blocks.length} blocks, within 100`);
+      assert(rowsUnder(modal, '*💬 Slack (10)*')?.length === 10, 'modal: ten Slack rows');
+      assert(rowsUnder(modal, '*📄 Atlassian (12)*')?.length === 12, 'modal: Atlassian is capped at 12 rows (header says 12)');
+      assert(rowsUnder(modal, '*📚 Knowledge Base (8)*')?.length === 8, 'modal: eight help-center rows');
+      assert(rowsUnder(modal, '*🌐 Open web (10)*')?.length === 10, 'modal: ten web rows');
+      assert(rowsUnder(modal, '*🗂 Past cases (8)*')?.length === 8, 'modal: eight case rows');
+      const slackRows = rowsUnder(modal, '*💬 Slack');
+      assert(slackRows[0] === '• <https://servicetitan.slack.com/archives/C1/p0|Slack thread 0> · #ask-integrations · Mar 2023', 'modal: a dated Slack row ends with the short date, pinned text');
+      assert(slackRows[1] === '• <https://servicetitan.slack.com/archives/C1/p1|Slack thread 1> · #ask-integrations', 'modal: an undated Slack row has no date suffix');
+      assert(!JSON.stringify(rowsUnder(modal, '*📄 Atlassian')).includes('Atlassian page 12'), 'modal: the 13th Atlassian ref is not shown');
+      assert(!JSON.stringify(rowsUnder(modal, '*📚 Knowledge')).match(/ · [A-Z][a-z]{2} \d{4}/), 'modal: undated help-center rows carry no date');
+      const kbDated = buildSourcesModal({ kb_refs: [kbRef(1, '2022-07-09'), kbRef(2, 'garbage'), kbRef(3)] });
+      assert(rowsUnder(kbDated, '*📚')[0].endsWith('· Jul 2022') && !/ · [A-Z][a-z]{2} \d{4}/.test(rowsUnder(kbDated, '*📚')[1]) && !/ · [A-Z][a-z]{2} \d{4}/.test(rowsUnder(kbDated, '*📚')[2]), 'modal: only a valid date gets a suffix');
+      const atlDated = buildSourcesModal({ atlassian_refs: [atlRef(1, '2021-01-15')] });
+      assert(rowsUnder(atlDated, '*📄')[0] === '• <https://servicetitan.atlassian.net/browse/INT-1|Atlassian page 1> · Jan 2021', 'modal: an Atlassian row shows its date, pinned text');
+
+      const webRows = rowsUnder(modal, '*🌐 Open web');
+      assert(webRows[0] === '• <https://community.example.org/p0|Community post 0> · community.example.org · Nov 2024', 'modal: a web row is the link, the host and the date, pinned text');
+      assert(webRows[1] === '• <https://community.example.org/p1|Community post 1> · community.example.org', 'modal: an undated web row has no date');
+      const caseRows = rowsUnder(modal, '*🗂 Past cases');
+      assert(caseRows[1] === '• Case 01234561 · Integrations › Zapier · Mar 2025 · Solved', 'modal: a case row is plain text, pinned text');
+      assert(!caseRows.join('\n').includes('<http') && !caseRows.join('\n').includes('|'), 'modal: case rows carry no link');
+      assert(modal.blocks.filter(b => b.type === 'section').every(b => b.text.text.length < 3000), 'modal: every section is under 3000 characters');
+      assert(modal.blocks.length === 2 + 11 + 13 + 9 + 11 + 9 + 2, `modal: the block count is the parts' sum (got ${modal.blocks.length})`);
+    });
+
+    await section('Sources modal web and case safety', () => {
+      const unsafe = buildSourcesModal({
+        web_refs: [
+          { type: 'web', url: 'http://insecure.example.com/x', title: 'Insecure page', host: 'insecure.example.com' },
+          { type: 'web', url: 'javascript:alert(1)', title: 'Script page' },
+          { type: 'web', url: 'https://127.0.0.1/admin', title: 'Loopback page' },
+          { type: 'web', url: 'https://community.example.org/ok', title: '<!channel> <https://evil|x> <@U1>', host: 'community.example.org' },
+          { type: 'web', url: 'https://community.example.org/no-title' },
+        ],
+      });
+      const rows = rowsUnder(unsafe, '*🌐 Open web (5)*');
+      assert(rows?.length === 5, 'modal: every web ref is listed');
+      assert(rows[0] === '• Insecure page · insecure.example.com', 'modal: an http web ref is plain text with its host');
+      assert(!JSON.stringify(unsafe).includes('<http://') && !JSON.stringify(unsafe).includes('<javascript') && !JSON.stringify(unsafe).includes('<https://127.0.0.1'), 'modal: no link for http, javascript: or an IP host');
+      assert(rows[3] === '• <https://community.example.org/ok|&lt;!channel&gt; &lt;https://evil|x&gt; &lt;@U1&gt;> · community.example.org', 'modal: a web title with <!channel> and <https://evil|x> renders escaped');
+      assert(!JSON.stringify(unsafe).includes('<!channel>') && !JSON.stringify(unsafe).includes('<@U1>') && !JSON.stringify(unsafe).includes('<https://evil'), 'modal: no raw mention or injected link survives');
+      assert(rows[4] === '• <https://community.example.org/no-title|community.example.org> · community.example.org', 'modal: a web ref with no title is labelled by its host');
+
+      const urlOf = (n) => `https://example.com/${'a'.repeat(n - 'https://example.com/'.length)}`;
+      const whole = urlOf(1800);
+      const wholeModal = buildSourcesModal({ web_refs: [{ type: 'web', url: whole, title: 'Long but whole' }] });
+      assert(modalSections(wholeModal).some(t => t.includes(`<${whole}|Long but whole>`)), 'modal: a long web URL that fits is shown whole');
+      for (const [name, url] of [['a 2,500 character URL', urlOf(2500)], ['a URL whose percent-encoding is long', `https://example.com/${'😀'.repeat(300)}`]]) {
+        const cutModal = buildSourcesModal({ web_refs: [{ type: 'web', url, title: 'Too long' }] });
+        const text = modalSections(cutModal).join('\n');
+        assert(text.includes('• Too long') && !text.includes('<https://') && !text.includes('aaaaaaaaaa'), `modal: ${name} is dropped, not cut (title only)`);
+        assert(modalSections(cutModal).every(t => t.length < 3000), `modal: ${name} stays under 3000 characters`);
+      }
+
+      const hostileCase = buildSourcesModal({
+        case_refs: [{
+          type: 'case', caseNumber: '01234567', title: 'SECRET TITLE text', url: 'https://evil.example.com/case', component: 'Integrations', subcomponent: '<@U1>', status: 'Solved', date: '2025-03-10',
+          jiraKey: 'INT-99', summary: 'SECRET FREE TEXT', resolution: 'SECRET RESOLUTION', sensitive: true,
+        }],
+      });
+      const caseText = JSON.stringify(hostileCase);
+      assert(!/SECRET|evil\.example|INT-99/.test(caseText), 'modal: a case row never shows the title, a link, free text or the Jira key');
+      assert(rowsUnder(hostileCase, '*🗂 Past cases (1)*')[0] === '• Case 01234567 · Integrations › &lt;@U1&gt; · Mar 2025 · Solved', 'modal: case parts are escaped');
+      const sparse = buildSourcesModal({ case_refs: [{ caseNumber: '01234567' }, { caseNumber: '01234568', component: 'Zapier' }, { caseNumber: '01234569', date: 'nope', status: 'Open' }, { component: 'No number' }] });
+      assert(JSON.stringify(rowsUnder(sparse, '*🗂 Past cases (3)*')) === JSON.stringify(['• Case 01234567', '• Case 01234568 · Zapier', '• Case 01234569 · Open']), 'modal: a case row leaves out the parts it does not have, and a case with no number is skipped');
+    });
+
+    await section('Sources modal coverage section', () => {
+      const cov = coverageOf(
+        { slack: 'ok', confluence: 'failed', jira: 'empty', kb: 'ok', web: 'skipped', cases: 'ok' },
+        { slack: 10, kb: 8, cases: 8 },
+        { cases: { total: 69 } },
+      );
+      const modal = buildSourcesModal({ slack_refs: [slackRef(1)], _coverage: cov });
+      const text = modalSections(modal).find(t => t.startsWith('*✅ What was checked*'));
+      assert(text !== undefined, 'coverage: the What was checked section is there');
+      const lines = text.split('\n').slice(1);
+      assert(lines[0] === '• Slack — 10 found (public channels only)', 'coverage: ok shows the count and scope, pinned text');
+      assert(lines[1] === '• Confluence — could not be checked', 'coverage: failed says could not be checked');
+      assert(lines[2] === '• Jira — nothing found (Jira issues)', 'coverage: empty says nothing found with the scope, pinned text');
+      assert(lines[3] === '• Help center — 8 found (help.servicetitan.com)', 'coverage: help center row');
+      assert(lines[4] === '• Open web — not searched', 'coverage: a skipped source says not searched');
+      assert(lines[5] === '• Past cases — 8 shown of 69 matches (support cases since January 2024)', 'coverage: cases with a total show shown of matches, pinned text');
+      assert(lines.length === 6, 'coverage: one row per source, in row order');
+      const skippedCases = buildSourcesModal({ _coverage: coverageOf({ cases: 'skipped' }) });
+      assert(modalSections(skippedCases).find(t => t.startsWith('*✅'))?.includes('• Past cases — not configured'), 'coverage: skipped cases says not configured');
+      const emptyCases = buildSourcesModal({ _coverage: coverageOf({ cases: 'empty' }, { cases: 0 }) });
+      assert(modalSections(emptyCases).find(t => t.startsWith('*✅'))?.includes('• Past cases — nothing found (support cases since January 2024)'), 'coverage: empty cases says nothing found');
+      const failedSlack = buildSourcesModal({ _coverage: SLACK_FAILED });
+      assert(modalSections(failedSlack).find(t => t.startsWith('*✅'))?.includes('• Slack — could not be checked\n'), 'coverage: Slack failed, pinned text');
+      const okNoTotal = buildSourcesModal({ _coverage: coverageOf({}, { cases: 5 }) });
+      assert(modalSections(okNoTotal).find(t => t.startsWith('*✅'))?.includes('• Past cases — 5 found (support cases since January 2024)'), 'coverage: ok cases without a total shows found');
+
+      for (const none of [null, undefined, [], 'x', {}, [null]]) {
+        const noCov = buildSourcesModal({ slack_refs: [slackRef(1)], _coverage: none });
+        assert(!modalSections(noCov).some(t => t.includes('What was checked')), `coverage: ${JSON.stringify(none)} omits the section`);
+      }
+      const hostile = buildSourcesModal({ _coverage: [{ source: 'slack', label: '<!channel>', status: 'ok', count: 1, scope: '<@U1> & more' }, { source: 'jira', label: 'Jira', status: 'weird', count: 1 }] });
+      const hostileText = modalSections(hostile).find(t => t.startsWith('*✅'));
+      assert(hostileText.includes('• &lt;!channel&gt; — 1 found (&lt;@U1&gt; &amp; more)') && !hostileText.includes('<!channel>'), 'coverage: row text is escaped');
+      assert(!hostileText.includes('Jira'), 'coverage: a row with an unknown status is skipped');
+      const coverageOnly = buildSourcesModal({ _coverage: coverageOf() });
+      assert(modalSections(coverageOnly).some(t => t.includes('No specific sources')) && modalSections(coverageOnly).some(t => t.includes('What was checked')), 'coverage: a modal with no refs still says so and shows what was checked');
+      assert(buildSourcesModal({}).blocks.length === 1 && modalSections(buildSourcesModal({}))[0].includes('No specific sources'), 'an empty modal is the No specific sources message');
+    });
+
+    await section('Sources modal worst case', () => {
+      const AMP = '&'.repeat(5000);
+      const longTitle = (i) => `${'T'.repeat(250)} ${i}`;
+      const worst = buildSourcesModal({
+        diagnosis: AMP,
+        slack_refs: many((i) => ({ ...slackRef(i, '2023-03-05'), title: longTitle(i), channel: `#${'c'.repeat(79)}` })),
+        atlassian_refs: many((i) => ({ ...atlRef(i, '2023-03-05'), title: longTitle(i) })),
+        kb_refs: many((i) => ({ ...kbRef(i, '2023-03-05'), title: longTitle(i) })),
+        web_refs: many((i) => ({ type: 'web', url: `https://example.com/${'p'.repeat(1200)}${i}`, title: AMP, host: 'example.com', date: '2023-03-05' })),
+        case_refs: many((i) => ({ ...caseRef(i % 10), caseNumber: `C${'9'.repeat(40)}`, component: AMP, subcomponent: AMP, status: AMP })),
+        _coverage: coverageOf({}, {}, { cases: { total: 123456789 } }),
+      });
+      assert(worst.blocks.length <= 100, `worst case: ${worst.blocks.length} blocks, within Slack's 100`);
+      assert(modalSections(worst).every(t => t.length < 3000), 'worst case: every section text is under 3000 characters');
+      assert(worst.blocks.length === 2 + 11 + 13 + 11 + 11 + 11 + 2, `worst case: groups are capped at 10 and 12 (got ${worst.blocks.length} blocks)`);
+      assert(rowsUnder(worst, '*🌐 Open web (10)*')?.length === 10 && rowsUnder(worst, '*🗂 Past cases (10)*')?.length === 10, 'worst case: web and case groups hold ten rows');
+      const joined = modalSections(worst).join('\n');
+      assert((joined.match(/<https:/g) ?? []).length === (joined.match(/<https:[^|>]*\|[^>]*>/g) ?? []).length, 'worst case: every link in the modal is whole');
+      assert(worst.blocks.filter(b => b.type === 'section').every(b => !b.text.text.includes('undefined')), 'worst case: no undefined text');
+      assert(JSON.stringify(worst).length < 400000, 'worst case: the payload is a sane size');
+      const locked = buildSourcesModal({ slack_refs: [{ ...slackRef(1), is_private: true }, ...many(slackRef, 12)] });
+      assert(rowsUnder(locked, '*💬 Slack (10)*')?.length === 10, 'worst case: locked Slack refs are hidden before the cap');
+    });
+
+    await section('Sources button', () => {
+      const longUrl = (n, host = 'https://servicetitan.slack.com') => `${host}/archives/C0123456789/p${String(n).padStart(8, '0')}${'x'.repeat(260)}`;
+      const maxData = {
+        ...answerBase,
+        diagnosis: `${intentDiagnosis} ${'More diagnosis text. '.repeat(100)}`,
+        slack_refs: many((i) => ({ url: longUrl(i), channel: `#${'c'.repeat(70)}`, title: `${'Slack title '.repeat(20)}${i}` })),
+        atlassian_refs: many((i) => ({ type: 'confluence', url: longUrl(i, 'https://servicetitan.atlassian.net/wiki'), title: `${'Confluence title '.repeat(20)}${i}` })),
+        kb_refs: many((i) => ({ url: longUrl(i, 'https://help.servicetitan.com/hc/en-us'), title: `${'Help title '.repeat(20)}${i}`, snippet: 'Snippet text. '.repeat(30) })),
+        web_refs: many((i) => ({ type: 'web', url: i % 2 ? `https://community.example.org/${'w'.repeat(200)}${i}` : `https://community.example.org/${'w'.repeat(90)}${i}`, title: `${'Web title '.repeat(20)}${i}`, host: 'community.example.org', date: '2024-11-20' })),
+        case_refs: many((i) => ({ ...caseRef(i % 10), title: `${'Case title '.repeat(20)}${i}`, component: 'Integrations component '.repeat(5), subcomponent: 'Zapier sub '.repeat(10), status: 'Solved status '.repeat(5), jiraKey: 'INT-123' })),
+      };
+      const maxButton = cardButton(buildResponseBlocks(maxData), 'view_sources_modal');
+      assert(maxButton !== undefined, 'button: shown for 30 refs of every type');
+      const value = JSON.parse(maxButton.value);
+      assert(maxButton.value.length <= 1990, `button: value is ${maxButton.value.length} characters at maximum input, within 1,990`);
+      assert(value.id === 'a1b2c3d4e5f6', 'button: with a _cardId the value carries the id');
+      assert(JSON.stringify(Object.keys(value)) === JSON.stringify(['id', 'diagnosis', 'slack_refs', 'atlassian_refs', 'kb_refs', 'web_refs', 'case_refs']), 'button: the value keys are id, diagnosis and the five ref lists, in order');
+      assert(value.slack_refs.length >= 1 && value.slack_refs.length <= 3 && value.atlassian_refs.length <= 3 && value.kb_refs.length <= 3, 'button: Slack, Atlassian and help-center refs are capped at 3');
+      assert(value.slack_refs.every(r => r.url.length <= 150 && r.title.length <= 60), 'button: Slack urls are cut at 150 and titles at 60 as before');
+      assert(value.web_refs.every(r => maxData.web_refs.some(o => o.url === r.url) && r.url.length <= 150), 'button: a web URL in the value is whole and at most 150 characters');
+      assert(!value.web_refs.some(r => r.url.includes('w'.repeat(200))), 'button: a web URL longer than 150 is dropped, never cut');
+      assert(value.case_refs.every(r => Object.keys(r).every(k => ['caseNumber', 'component', 'subcomponent', 'status', 'date'].includes(k))), 'button: case refs carry only the case number, component, subcomponent, status and date');
+      assert(!/Case title|INT-123|sensitive/.test(JSON.stringify(value.case_refs)), 'button: case refs carry no title, Jira key or flag');
+      assert(value.case_refs.length >= 1, 'button: some case refs survive at maximum input');
+
+      const controlChars = cardButton(buildResponseBlocks({ ...maxData, diagnosis: '\u0001'.repeat(5000) }), 'view_sources_modal');
+      assert(controlChars.value.length <= 1990, `button: a diagnosis of control characters still fits (${controlChars.value.length})`);
+      const quotes = cardButton(buildResponseBlocks({ ...maxData, diagnosis: '"'.repeat(5000) }), 'view_sources_modal');
+      assert(quotes.value.length <= 1990, `button: a diagnosis of quotes still fits (${quotes.value.length})`);
+      const legacyMax = cardButton(buildResponseBlocks({ ...maxData, _intent: undefined, _cardId: undefined }), 'view_sources_modal');
+      const legacyValue = JSON.parse(legacyMax.value);
+      assert(legacyMax.value.length <= 1990 && !('id' in legacyValue), 'button: without a _cardId the value has no id and still fits');
+
+      const oldShape = JSON.parse(cardButton(buildResponseBlocks({ ...sampleJson }), 'view_sources_modal').value);
+      assert(JSON.stringify(Object.keys(oldShape)) === JSON.stringify(['diagnosis', 'slack_refs', 'atlassian_refs', 'kb_refs']), 'button: no _cardId and no web or case refs keep the old value shape');
+      const withWebNoId = JSON.parse(cardButton(buildResponseBlocks({ ...sampleJson, web_refs: [webRef(1)] }), 'view_sources_modal').value);
+      assert(withWebNoId.web_refs?.length === 1 && !('id' in withWebNoId) && !('case_refs' in withWebNoId), 'button: without a _cardId, web refs are added only when there are some');
+
+      for (const [name, extra] of [['web refs only', { web_refs: [webRef(1)] }], ['case refs only', { case_refs: [caseRef(1)] }]]) {
+        for (const [layout, base] of [['compact', answerBase], ['legacy', legacyBase]]) {
+          const blocks = buildResponseBlocks({ ...base, slack_refs: [], atlassian_refs: [], kb_refs: [], ...extra });
+          assert(cardButton(blocks, 'view_sources_modal') !== undefined, `button: a ${layout} card with ${name} still shows the Sources button`);
+        }
+      }
+      assert(cardButton(buildResponseBlocks({ ...answerBase, slack_refs: [], atlassian_refs: [], kb_refs: [], web_refs: [], case_refs: [] }), 'view_sources_modal') === undefined, 'button: no refs of any kind hides the button');
+      assert(cardButton(buildResponseBlocks({ ...answerBase, slack_refs: [], atlassian_refs: [], kb_refs: [], web_refs: undefined, case_refs: null }), 'view_sources_modal') === undefined, 'button: absent or null web and case refs hide the button');
+    });
+
+    await section('sourcesModalView', async () => {
+      const card = {
+        ...answerBase,
+        diagnosis: 'Stored diagnosis that is the full text.',
+        slack_refs: many(slackRef, 10),
+        atlassian_refs: many(atlRef, 4),
+        kb_refs: many(kbRef, 3),
+        web_refs: many(webRef, 4),
+        case_refs: many(caseRef, 3),
+        _coverage: coverageOf({ slack: 'ok' }, { slack: 10 }),
+        _freshness: FRESH,
+      };
+      const id = remember(card);
+      const blocks = buildResponseBlocks({ ...card, _cardId: id });
+      const buttonValue = cardButton(blocks, 'view_sources_modal').value;
+      assert(JSON.parse(buttonValue).slack_refs.length <= 3, 'view: the button value alone holds at most 3 Slack refs');
+      const stored = sourcesModalView(buttonValue);
+      assert(stored.type === 'modal' && stored.callback_id === 'sources_view', 'view: the stored card opens the Sources modal');
+      assert(rowsUnder(stored, '*💬 Slack')?.length === 10, 'view: a stored card shows all 10 Slack refs');
+      assert(rowsUnder(stored, '*🌐 Open web')?.length === 4 && rowsUnder(stored, '*🗂 Past cases')?.length === 3 && rowsUnder(stored, '*📄 Atlassian')?.length === 4, 'view: a stored card shows its web, case and Atlassian refs');
+      assert(modalSections(stored).some(t => t.startsWith('*✅ What was checked*') && t.includes('• Slack — 10 found (public channels only)')), 'view: a stored card shows what was checked');
+      assert(modalSections(stored).some(t => t.includes('Stored diagnosis that is the full text.')), 'view: the diagnosis comes from the stored card');
+
+      const unknown = sourcesModalView(JSON.stringify({ id: 'ffffffffffff', diagnosis: 'Value diagnosis', slack_refs: [slackRef(1)], atlassian_refs: [], kb_refs: [], web_refs: [webRef(2)], case_refs: [{ caseNumber: '01234567', status: 'Open' }] }));
+      assert(rowsUnder(unknown, '*💬 Slack')?.length === 1 && rowsUnder(unknown, '*🌐 Open web')?.length === 1 && rowsUnder(unknown, '*🗂 Past cases')?.[0] === '• Case 01234567 · Open', 'view: an unknown id falls back to the refs in the value');
+      assert(modalSections(unknown).some(t => t.includes('Value diagnosis')) && !modalSections(unknown).some(t => t.includes('What was checked')), 'view: the fallback has the value diagnosis and no coverage section');
+
+      forgetCard(id);
+      const expired = sourcesModalView(buttonValue);
+      assert(rowsUnder(expired, '*💬 Slack')?.length <= 3 && rowsUnder(expired, '*💬 Slack')?.length >= 1, 'view: a card that left the store falls back to the refs in the button value');
+      assert(!modalSections(expired).some(t => t.includes('What was checked')), 'view: an expired card has no coverage section');
+
+      const numericId = sourcesModalView(JSON.stringify({ id: 123, slack_refs: [slackRef(1)] }));
+      assert(rowsUnder(numericId, '*💬 Slack')?.length === 1, 'view: a non-string id uses the value');
+
+      for (const raw of ['{oops', '', undefined, null, 'null', '5', '"text"', '[]', 'true']) {
+        const view = sourcesModalView(raw);
+        assert(view.callback_id === 'sources_view' && modalSections(view).some(t => t.includes('No specific sources')), `view: ${JSON.stringify(raw)} gives the empty No specific sources modal`);
+      }
+      const nulls = sourcesModalView(JSON.stringify({ diagnosis: null, slack_refs: null, atlassian_refs: null, kb_refs: null, web_refs: null, case_refs: null, _coverage: null }));
+      assert(modalSections(nulls).some(t => t.includes('No specific sources')), 'view: null ref lists in the value give the empty modal');
+      const indexSource = await readFile(new URL('./src/index.js', import.meta.url), 'utf8');
+      assert(indexSource.includes('sourcesModalView(action.value)') && !indexSource.includes('buildSourcesModal'), 'index.js: the view_sources_modal handler calls sourcesModalView(action.value)');
+    });
+
+    await section('progress card rows for web and cases', () => {
+      const textOf = (steps) => buildProgressBlocks('q', steps)[0].text.text;
+      const idle = textOf([]);
+      assert(!idle.includes('Open web') && !idle.includes('Past cases'), 'progress: web and cases rows are not listed before any event');
+      assert(idle.includes('○ Help center') && idle.includes('○ Confluence') && idle.includes('○ Jira'), 'progress: the three original rows are still listed from the start');
+      assert(!textOf([{ tool: 'kb', phase: 'tool_done', count: 2 }]).includes('Past cases'), 'progress: a skipped source (no event) never shows a row');
+      assert(textOf([{ tool: 'web', phase: 'tool_start', count: null }]).includes('⟳ Open web  _searching…_'), 'progress: tool_start for web shows the searching row');
+      assert(textOf([{ tool: 'web', phase: 'tool_done', count: 10 }]).includes('✓ Open web  · 10 results'), 'progress: tool_done for web shows its count');
+      assert(textOf([{ tool: 'cases', phase: 'tool_done', count: 1 }]).includes('✓ Past cases  · 1 result') && !textOf([{ tool: 'cases', phase: 'tool_done', count: 1 }]).includes('1 results'), 'progress: tool_done for cases shows its count');
+      assert(textOf([{ tool: 'cases', phase: 'tool_done', count: 0 }]).includes('–  Past cases  · no results'), 'progress: tool_done for cases with none shows no results');
+      assert(textOf([{ tool: 'web', phase: 'tool_done', count: null }]).includes('✓ Open web') && !textOf([{ tool: 'web', phase: 'tool_done', count: null }]).includes('results'), 'progress: tool_done for web with no count is a plain tick');
+      const full = textOf([
+        { tool: 'cases', phase: 'tool_start', count: null },
+        { tool: 'web', phase: 'tool_done', count: 3 },
+        { tool: 'jira', phase: 'tool_done', count: 0 },
+      ]).split('\n');
+      assert(full.findIndex(l => l.includes('Jira')) < full.findIndex(l => l.includes('Open web')) && full.findIndex(l => l.includes('Open web')) < full.findIndex(l => l.includes('Past cases')), 'progress: the web row follows Jira and the cases row follows web');
+    });
+  } finally {
+    for (const id of storedIds) forgetCard(id);
+  }
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

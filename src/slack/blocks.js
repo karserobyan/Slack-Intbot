@@ -1,6 +1,9 @@
 import { UNGROUNDED_DIAGNOSIS, UNGROUNDED_STEP } from '../claude/grounding.js';
 import { ACCOUNTING_REDIRECT_CHANNEL } from '../utils/accounting-filter.js';
-import { escapeMrkdwn, safeSlackLink } from './mrkdwn.js';
+import { cutText } from '../utils/text.js';
+import { freshnessLine, shortDate } from '../claude/freshness.js';
+import { coverageLine, SOURCE_LABELS } from '../claude/coverage.js';
+import { escapeMrkdwn, safeSlackLink, webLink } from './mrkdwn.js';
 import { layoutFor, pickGuide, trimToSentences, oneLineStep } from './answer-layout.js';
 
 const TAG_CIRCLE = {
@@ -49,6 +52,26 @@ function isLabelChar(ch) {
   return /[A-Za-z0-9_#-]/.test(ch ?? '');
 }
 
+const refList = (refs) => (Array.isArray(refs) ? refs : []);
+
+function isSiteRoot(url) {
+  try {
+    return /^\/*$/.test(new URL(String(url)).pathname);
+  } catch {
+    return false;
+  }
+}
+
+// A hit on a site's home page titled with the brand name is not an article: linking it would turn every
+// "ServiceTitan" in the answer into a link to the home page.
+function isArticleRef(ref) {
+  return !isSiteRoot(ref?.url) && cleanLabel(ref?.title).toLowerCase() !== 'servicetitan';
+}
+
+function articleRefs(refs) {
+  return refList(refs).filter(isArticleRef);
+}
+
 function citationTargets(slackRefs, atlassianRefs, kbRefs) {
   const targets = [];
   const seenChannels = new Set();
@@ -59,7 +82,7 @@ function citationTargets(slackRefs, atlassianRefs, kbRefs) {
     seenChannels.add(key);
     targets.push({ label: channel, url: ref.url });
   }
-  for (const ref of atlassianRefs ?? []) {
+  for (const ref of articleRefs(atlassianRefs)) {
     if (!ref?.url) continue;
     const title = cleanLabel(ref.title);
     if (ref.type === 'jira') {
@@ -70,7 +93,7 @@ function citationTargets(slackRefs, atlassianRefs, kbRefs) {
       targets.push({ label: title, url: ref.url });
     }
   }
-  for (const ref of kbRefs ?? []) {
+  for (const ref of articleRefs(kbRefs)) {
     if (!ref?.url) continue;
     const title = cleanLabel(ref.title);
     if (title) targets.push({ label: title, url: ref.url });
@@ -131,6 +154,39 @@ function isHonestHandoff(data) {
     && String(steps[0]?.detail ?? '').trim() === UNGROUNDED_STEP;
 }
 
+function contextBlock(text) {
+  return { type: 'context', elements: [{ type: 'mrkdwn', text: escapeMrkdwn(text) }] };
+}
+
+// Both lines are code-owned: they read _freshness and _coverage only, never the merged refs (which include
+// uncited ones) and never model text.
+export function noticeBlocks(data) {
+  const freshness = data?._freshness;
+  const stale = ['old', 'very-old'].includes(freshness?.level) && shortDate(freshness.newest);
+  const lines = [stale ? freshnessLine(freshness) : null];
+  if (Array.isArray(data?._coverage)) {
+    lines.push(coverageLine(Object.fromEntries(data._coverage.map((row) => [row?.source, row?.status]))));
+  }
+  return lines.filter(Boolean).map(contextBlock);
+}
+
+// Grounding replaces a nothing-found diagnosis with fixed text, so what was searched comes from the coverage rows.
+function searchedBlocks(data) {
+  if (!isHonestHandoff(data) || !Array.isArray(data._coverage)) return [];
+  const searched = [];
+  for (const row of data._coverage) {
+    if (row?.status !== 'ok' && row?.status !== 'empty') continue;
+    const label = cleanLabel(row.label) || SOURCE_LABELS[row.source];
+    if (label) searched.push(`${label} (${row.count ?? 0})`);
+  }
+  if (!searched.length) return [];
+  return [contextBlock(`Searched: ${searched.join(', ')} · nothing relevant found`)];
+}
+
+function answerNotices(data) {
+  return [...searchedBlocks(data), ...noticeBlocks(data)];
+}
+
 // The model chooses step.num and reads attacker-writable Slack text, so it is escaped like any model text.
 function stepNum(step, index) {
   const num = step.num == null || step.num === '' ? index + 1 : step.num;
@@ -160,27 +216,61 @@ function handoffDraftText(data) {
   return clamp(`*Draft*\n${parts.join('\n\n')}`);
 }
 
+const SOURCES_VALUE_MAX = 1990;
+const BUTTON_URL_MAX = 150;
+
 // Builds the Sources button JSON value, fitting as many refs as possible within
-// Slack's 2000-char button value limit. Tries 3 entries per type, falls back to 2 or 1.
-function _buildSourcesButtonValue(slack_refs, atlassian_refs, kb_refs, diagnosis = null) {
+// Slack's 2000-char button value limit. Tries 3 entries per type, falls back to 2 or 1; at each size the
+// web and case refs shrink first, so they never cost the older types an entry. With a stored card the
+// modal reads the full refs from the store, so this value is what is left once that card has expired.
+function _buildSourcesButtonValue(data, slack_refs, atlassian_refs, kb_refs) {
   const capRef = (ref) => ({
-    url:   (ref.url   ?? '').slice(0, 150),
+    url:   (ref.url   ?? '').slice(0, BUTTON_URL_MAX),
     title: (ref.title ?? '').slice(0, 60),
     ...(ref.channel ? { channel: ref.channel.slice(0, 40) } : {}),
     ...(ref.type    ? { type:    ref.type }                 : {}),
     ...(ref.snippet ? { snippet: ref.snippet.slice(0, 80) } : {}),
   });
-  const diagStr = diagnosis ? String(diagnosis).slice(0, 300) : null;
-  for (let n = 3; n >= 1; n--) {
-    const v = JSON.stringify({
+  // A cut third-party URL would be a dead link, so a web URL that does not fit is left out, never cut.
+  const webRefs = refList(data.web_refs)
+    .filter((ref) => typeof ref?.url === 'string' && ref.url.length <= BUTTON_URL_MAX)
+    .map((ref) => ({
+      url: ref.url,
+      title: cutText(cleanLabel(ref.title), 60),
+      ...(shortDate(ref.date) ? { date: ref.date } : {}),
+    }));
+  // Case text is internal: only what the modal row shows.
+  const caseRefs = refList(data.case_refs)
+    .filter((ref) => cleanLabel(ref?.caseNumber))
+    .map((ref) => ({
+      caseNumber: cutText(cleanLabel(ref.caseNumber), 20),
+      ...(cleanLabel(ref.component) ? { component: cutText(cleanLabel(ref.component), 40) } : {}),
+      ...(cleanLabel(ref.subcomponent) ? { subcomponent: cutText(cleanLabel(ref.subcomponent), 40) } : {}),
+      ...(cleanLabel(ref.status) ? { status: cutText(cleanLabel(ref.status), 20) } : {}),
+      ...(shortDate(ref.date) ? { date: ref.date } : {}),
+    }));
+  const id = typeof data._cardId === 'string' ? data._cardId : null;
+  const diagStr = data.diagnosis ? String(data.diagnosis).slice(0, 300) : null;
+  const encode = (perType, extra) => {
+    const web = webRefs.slice(0, extra);
+    const cases = caseRefs.slice(0, extra);
+    return JSON.stringify({
+      ...(id && { id }),
       diagnosis:      diagStr,
-      slack_refs:     slack_refs.slice(0, n).map(capRef),
-      atlassian_refs: atlassian_refs.slice(0, n).map(capRef),
-      kb_refs:        kb_refs.slice(0, n).map(capRef),
+      slack_refs:     slack_refs.slice(0, perType).map(capRef),
+      atlassian_refs: atlassian_refs.slice(0, perType).map(capRef),
+      kb_refs:        kb_refs.slice(0, perType).map(capRef),
+      ...((id || web.length) && { web_refs: web }),
+      ...((id || cases.length) && { case_refs: cases }),
     });
-    if (v.length <= 1990) return v;
+  };
+  for (let perType = 3; perType >= 1; perType--) {
+    for (let extra = perType; extra >= 0; extra--) {
+      const v = encode(perType, extra);
+      if (v.length <= SOURCES_VALUE_MAX) return v;
+    }
   }
-  return JSON.stringify({ diagnosis: diagStr, slack_refs: [], atlassian_refs: [], kb_refs: [] });
+  return encode(0, 0);
 }
 
 export function buildThreadReplyBlocks(data) {
@@ -189,7 +279,7 @@ export function buildThreadReplyBlocks(data) {
   return [{
     type: 'section',
     text: { type: 'mrkdwn', text: clamp(text) },
-  }];
+  }, ...noticeBlocks(data)];
 }
 
 function buildStepBlocks(steps) {
@@ -261,6 +351,7 @@ export function buildResponseBlocks(data, { isDm = false } = {}) {
       text: { type: 'mrkdwn', text: summary },
     });
   }
+  blocks.push(...answerNotices(data));
 
   // 3. Steps
   const steps = honestHandoff ? [] : (data.steps ?? []).slice(0, 20);
@@ -319,7 +410,7 @@ function isStepCut(step) {
 }
 
 function sourcesFallbackBlock(slackRefs, atlassianRefs, kbRefs) {
-  const links = [...kbRefs, ...atlassianRefs, ...slackRefs]
+  const links = [...articleRefs(kbRefs), ...articleRefs(atlassianRefs), ...slackRefs]
     .map((ref) => safeSlackLink(ref?.url, cleanLabel(ref?.title) || cleanLabel(ref?.channel) || 'Source'))
     .filter((link) => link.startsWith('<http'))
     .slice(0, 3);
@@ -347,7 +438,7 @@ function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm
     section('*Answer*\nNo direct match found.');
   } else {
     if (layout === 'guide') {
-      const guide = pickGuide(data);
+      const guide = pickGuide({ ...data, kb_refs: articleRefs(data.kb_refs), atlassian_refs: articleRefs(data.atlassian_refs) });
       if (guide) section(`*Start here*\n${safeSlackLink(guide.url, guide.title)}`);
     }
     if (diagnosis) {
@@ -358,6 +449,8 @@ function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm
       section(clamp(text));
     }
   }
+
+  blocks.push(...answerNotices(data));
 
   if (steps.length) section(clamp([heading, ...steps.map(compactStepLine)].join('\n')));
 
@@ -429,17 +522,14 @@ function wrongAnswerButton(data) {
 }
 
 function sourcesButton(data, slackRefs, atlassianRefs, kbRefs) {
-  if (slackRefs.length + atlassianRefs.length + kbRefs.length === 0) return null;
+  const total = slackRefs.length + atlassianRefs.length + kbRefs.length
+    + refList(data.web_refs).length + refList(data.case_refs).length;
+  if (total === 0) return null;
   return {
     type: 'button',
     text: { type: 'plain_text', text: '🔍 Sources', emoji: true },
     action_id: 'view_sources_modal',
-    value: _buildSourcesButtonValue(
-      slackRefs,
-      atlassianRefs,
-      kbRefs,
-      data.diagnosis ?? null,
-    ),
+    value: _buildSourcesButtonValue(data, slackRefs, atlassianRefs, kbRefs),
   };
 }
 
@@ -689,14 +779,84 @@ export function buildHelpBlocks() {
   ];
 }
 
+const MODAL_GROUP_MAX = 10;
+const MODAL_ATLASSIAN_MAX = 12;
+// A link longer than this is shown as its title alone, so a web URL is whole or absent, never cut by clamp.
+const WEB_LINK_MAX = 2000;
+const WEB_TITLE_MAX = 120;
+const WEB_HOST_MAX = 100;
+
+function dateSuffix(ref) {
+  const date = shortDate(ref?.date);
+  return date ? ` · ${date}` : '';
+}
+
+function hostOf(ref) {
+  if (typeof ref?.host === 'string' && ref.host) return ref.host;
+  try {
+    return new URL(String(ref?.url)).hostname;
+  } catch {
+    return '';
+  }
+}
+
+function webRow(ref) {
+  const host = cutText(hostOf(ref), WEB_HOST_MAX);
+  const label = cutText(cleanLabel(ref?.title), WEB_TITLE_MAX) || host || 'Web page';
+  let link = webLink(ref?.url, label);
+  if (link.length > WEB_LINK_MAX) link = escapeMrkdwn(label);
+  return `• ${link}${host ? ` · ${escapeMrkdwn(host)}` : ''}${dateSuffix(ref)}`;
+}
+
+// Case text is internal and carries no link: only the number, where it was filed, when and its status.
+function caseRow(ref) {
+  const number = cutText(cleanLabel(ref?.caseNumber), 20);
+  if (!number) return null;
+  const where = [ref.component, ref.subcomponent].map((part) => cutText(cleanLabel(part), 80)).filter(Boolean).join(' › ');
+  const parts = [`Case ${number}`, where, shortDate(ref.date), cutText(cleanLabel(ref.status), 40)].filter(Boolean);
+  return `• ${escapeMrkdwn(parts.join(' · '))}`;
+}
+
+function coverageRow(row) {
+  const label = cleanLabel(row?.label) || SOURCE_LABELS[row?.source];
+  if (!label) return null;
+  const scope = cleanLabel(row.scope);
+  const inScope = scope ? ` (${scope})` : '';
+  const count = row.count ?? 0;
+  if (row.status === 'ok') {
+    const found = row.source === 'cases' && Number.isInteger(row.total) ? `${count} shown of ${row.total} matches` : `${count} found`;
+    return `${label} — ${found}${inScope}`;
+  }
+  if (row.status === 'empty') return `${label} — nothing found${inScope}`;
+  if (row.status === 'failed') return `${label} — could not be checked`;
+  if (row.status === 'skipped') return `${label} — ${row.source === 'cases' ? 'not configured' : 'not searched'}`;
+  return null;
+}
+
+function coverageSectionText(coverage) {
+  if (!Array.isArray(coverage)) return null;
+  const rows = coverage.map(coverageRow).filter(Boolean);
+  if (!rows.length) return null;
+  return clamp(`*✅ What was checked*\n${rows.map((row) => `• ${escapeMrkdwn(row)}`).join('\n')}`);
+}
+
 /**
  * Builds the Sources modal shown when an agent clicks 🔍 Sources.
- * Groups refs by type: Slack, Atlassian (Confluence + Jira), Knowledge Base.
+ * Groups refs by type: Slack, Atlassian (Confluence + Jira), Knowledge Base, Open web, Past cases,
+ * then what was checked. At most 10 refs per group (12 for Atlassian) keeps it under Slack's 100 blocks.
  *
- * @param {object} data - { diagnosis, slack_refs, atlassian_refs, kb_refs }
+ * @param {object} data - { diagnosis, slack_refs, atlassian_refs, kb_refs, web_refs, case_refs, _coverage }
  * @returns {object} Slack modal view payload
  */
-export function buildSourcesModal({ diagnosis = null, slack_refs = [], atlassian_refs = [], kb_refs = [] } = {}) {
+export function buildSourcesModal({
+  diagnosis = null,
+  slack_refs = [],
+  atlassian_refs = [],
+  kb_refs = [],
+  web_refs = [],
+  case_refs = [],
+  _coverage = null,
+} = {}) {
   const blocks = [];
 
   if (diagnosis) {
@@ -707,52 +867,34 @@ export function buildSourcesModal({ diagnosis = null, slack_refs = [], atlassian
     blocks.push({ type: 'divider' });
   }
 
-  const visibleSlack = visibleSlackRefs(slack_refs);
-  if (visibleSlack.length > 0) {
-    blocks.push({
-      type: 'section',
-      text: { type: 'mrkdwn', text: `*💬 Slack (${visibleSlack.length})*` },
-    });
-    for (const ref of visibleSlack) {
-      const channel = ref.channel ? ` · ${escapeMrkdwn(ref.channel)}` : '';
-      blocks.push({
-        type: 'section',
-        text: { type: 'mrkdwn', text: clamp(`• ${safeSlackLink(ref.url, ref.title)}${channel}`) },
-      });
-    }
-  }
+  const group = (header, rows) => {
+    if (rows.length === 0) return;
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*${header} (${rows.length})*` } });
+    for (const row of rows) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: clamp(row) } });
+  };
 
-  if (atlassian_refs.length > 0) {
-    blocks.push({
-      type: 'section',
-      text: { type: 'mrkdwn', text: `*📄 Atlassian (${atlassian_refs.length})*` },
-    });
-    for (const ref of atlassian_refs) {
-      blocks.push({
-        type: 'section',
-        text: { type: 'mrkdwn', text: clamp(`• ${safeSlackLink(ref.url, ref.title)}`) },
-      });
-    }
-  }
-
-  if (kb_refs.length > 0) {
-    blocks.push({
-      type: 'section',
-      text: { type: 'mrkdwn', text: `*📚 Knowledge Base (${kb_refs.length})*` },
-    });
-    for (const ref of kb_refs) {
-      blocks.push({
-        type: 'section',
-        text: { type: 'mrkdwn', text: clamp(`• ${safeSlackLink(ref.url, ref.title)}`) },
-      });
-    }
-  }
+  group('💬 Slack', visibleSlackRefs(refList(slack_refs)).slice(0, MODAL_GROUP_MAX).map((ref) => {
+    const channel = ref.channel ? ` · ${escapeMrkdwn(ref.channel)}` : '';
+    return `• ${safeSlackLink(ref.url, ref.title)}${channel}${dateSuffix(ref)}`;
+  }));
+  group('📄 Atlassian', refList(atlassian_refs).slice(0, MODAL_ATLASSIAN_MAX)
+    .map((ref) => `• ${safeSlackLink(ref.url, ref.title)}${dateSuffix(ref)}`));
+  group('📚 Knowledge Base', refList(kb_refs).slice(0, MODAL_GROUP_MAX)
+    .map((ref) => `• ${safeSlackLink(ref.url, ref.title)}${dateSuffix(ref)}`));
+  group('🌐 Open web', refList(web_refs).slice(0, MODAL_GROUP_MAX).map(webRow));
+  group('🗂 Past cases', refList(case_refs).map(caseRow).filter(Boolean).slice(0, MODAL_GROUP_MAX));
 
   if (blocks.length === 0) {
     blocks.push({
       type: 'section',
       text: { type: 'mrkdwn', text: 'No specific sources were found for this answer.' },
     });
+  }
+
+  const checked = coverageSectionText(_coverage);
+  if (checked) {
+    blocks.push({ type: 'divider' });
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: checked } });
   }
 
   return {
@@ -840,6 +982,7 @@ export function buildAutoAnswerBlocks({ originalUrl, sourceChannelId, originalUs
       text: { type: 'mrkdwn', text: summary },
     });
   }
+  blocks.push(...answerNotices(result));
 
   const steps = honestHandoff ? [] : (Array.isArray(result.steps) ? result.steps.slice(0, 8) : []);
   if (steps.length > 0) {
@@ -871,8 +1014,10 @@ export function buildAutoAnswerBlocks({ originalUrl, sourceChannelId, originalUs
   return blocks;
 }
 
-const TOOL_LABEL = { kb: 'Help center', confluence: 'Confluence', jira: 'Jira' };
-const KNOWN_TOOLS = ['kb', 'confluence', 'jira'];
+const TOOL_LABEL = { kb: 'Help center', confluence: 'Confluence', jira: 'Jira', web: 'Open web', cases: 'Past cases' };
+const KNOWN_TOOLS = ['kb', 'confluence', 'jira', 'web', 'cases'];
+// A switched-off web or cases source never starts, so its row appears only once an event for it arrives.
+const OPTIONAL_TOOLS = new Set(['web', 'cases']);
 const DEFAULT_STATUS = '_Searching Confluence, Jira, Slack, and the help center_';
 
 function truncateQuery(q, max = 60) {
@@ -908,7 +1053,7 @@ export function buildProgressBlocks(query, steps, { followUp = false } = {}) {
     const label = TOOL_LABEL[tool];
     const status = toolStatus[tool];
     if (!status) {
-      lines.push(`○ ${label}`);
+      if (!OPTIONAL_TOOLS.has(tool)) lines.push(`○ ${label}`);
     } else if (status.phase === 'searching') {
       lines.push(`⟳ ${label}  _searching…_`);
     } else {

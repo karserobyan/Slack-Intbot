@@ -3,8 +3,8 @@ import { App, LogLevel } from '@slack/bolt';
 import { registerMentionHandler } from './handlers/mention.js';
 import { registerDmHandler } from './handlers/dm.js';
 import { registerAutoAnswerHandler } from './handlers/auto-answer.js';
-import { buildFeedbackModal, buildSourcesModal } from './slack/blocks.js';
-import { cardModalView } from './slack/card-modals.js';
+import { buildFeedbackModal } from './slack/blocks.js';
+import { cardModalView, sourcesModalView } from './slack/card-modals.js';
 import { getFeedbackChannelId } from './utils/feedback-channel.js';
 import { pruneExpired, cacheStats } from './slack/cache.js';
 import { pruneConversations } from './slack/conversation.js';
@@ -81,12 +81,10 @@ app.action('wrong_answer_modal', async ({ ack, body, client, action, logger }) =
 // ── "Sources" button — opens sources modal ───────────────────────────────────
 app.action('view_sources_modal', async ({ ack, body, client, action, logger }) => {
   await ack();
-  let refsData = { diagnosis: null, slack_refs: [], atlassian_refs: [], kb_refs: [] };
-  try { refsData = JSON.parse(action.value); } catch { /* show empty modal on bad JSON */ }
   try {
     await client.views.open({
       trigger_id: body.trigger_id,
-      view: buildSourcesModal(refsData),
+      view: sourcesModalView(action.value),
     });
   } catch (err) {
     logger.error('[index] Failed to open sources modal:', err.message);
