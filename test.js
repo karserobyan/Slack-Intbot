@@ -10499,6 +10499,86 @@ console.log('\n🔹 deep research: hardening');
   }
 }
 
+console.log('\n🔹 deep research: docs and env');
+{
+  const readRepoFile = (path) => readFile(new URL(path, import.meta.url), 'utf-8');
+  const [envExample, readme, setupEnv, appReference, overview, history, skill] = await Promise.all([
+    readRepoFile('./.env.example'),
+    readRepoFile('./README.md'),
+    readRepoFile('./test/setup-env.js'),
+    readRepoFile('./docs/APP-REFERENCE.md'),
+    readRepoFile('./docs/functionality-overview.md'),
+    readRepoFile('./docs/HISTORY.md'),
+    readRepoFile('./.cursor/skills/integrationsbot/SKILL.md'),
+  ]);
+  const between = (text, start, end) => {
+    const from = text.indexOf(start);
+    const to = text.indexOf(end, from + start.length);
+    return from >= 0 && to > from ? text.slice(from, to) : '';
+  };
+  const envTable = between(readme, '## Environment variables', '## Run the tests');
+  const tokenTable = between(readme, '### User token scopes', '### Events, interactivity');
+  const newEnvNames = ['WEB_SEARCH_ENABLED', 'CASES_ENABLED', 'SNOWFLAKE_ACCOUNT_URL', 'SNOWFLAKE_TOKEN', 'SNOWFLAKE_WAREHOUSE', 'SNOWFLAKE_ROLE'];
+  assert(envTable !== '' && tokenTable !== '', 'docs: the README environment and user-token sections are found');
+
+  const savedNewEnv = Object.fromEntries(newEnvNames.map((name) => [name, process.env[name]]));
+  for (const name of newEnvNames) process.env[name] = 'leaked-from-the-shell';
+  await import('./test/setup-env.js?deep-research-docs');
+  for (const name of newEnvNames) {
+    assert(process.env[name] === undefined, `docs: test/setup-env.js clears ${name}`);
+    if (savedNewEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = savedNewEnv[name];
+  }
+
+  for (const name of newEnvNames) {
+    const mentions = envExample.split('\n').filter((line) => line.includes(name));
+    assert(mentions.length > 0 && mentions.every((line) => line.startsWith('#')), `docs: .env.example names ${name} only in comments`);
+    assert(envTable.includes(`| \`${name}\` |`), `docs: the README environment table has a row for ${name}`);
+    assert(appReference.includes(`| \`${name}\` |`), `docs: APP-REFERENCE lists ${name} in its environment table`);
+  }
+  assert(/never be committed/i.test(envExample), 'docs: .env.example says .env is never committed');
+  assert(/all five/i.test(envExample), 'docs: .env.example says cases stay off until all five settings are set');
+
+  assert(tokenTable.includes('| `channels:history` |'), 'docs: the README user-token table lists channels:history');
+  assert(/replies are skipped/.test(tokenTable), 'docs: the README says replies are skipped without channels:history');
+
+  for (const file of ['freshness.js', 'research.js', 'coverage.js', 'web-search.js', 'cases-search.js']) {
+    assert(appReference.includes(`| \`src/claude/${file}\` |`), `docs: APP-REFERENCE has a file-map row for src/claude/${file}`);
+  }
+  for (const file of ['scrub.js', 'text.js']) {
+    assert(appReference.includes(`| \`src/utils/${file}\` |`), `docs: APP-REFERENCE has a file-map row for src/utils/${file}`);
+  }
+  assert(/Snowflake SQL API/.test(appReference), 'docs: APP-REFERENCE lists the Snowflake SQL API as an external service');
+  assert(/\| `test\.js` \|[^\n]*\d+ asserts at this commit/.test(appReference), 'docs: APP-REFERENCE states the assert count of test.js');
+  for (const stale of ['1485 asserts', 'top 5, page bodies', 'from the JSON in the button value', 'all four always searched']) {
+    assert(!appReference.includes(stale), `docs: APP-REFERENCE no longer says "${stale}"`);
+  }
+
+  for (const stale of [
+    'top 5 matches', 'top 5 pages', 'top 5 issues', 'top 5 results',
+    "those results replace the first round's", 'The four run in parallel', 'evaluator, one refine', 'with one optional refinement',
+    'Refs beyond those, and text beyond those lengths, are not shown', 'a URL cut at 150 characters can be a broken link',
+    'each help-center ref is appended', 'Last surveyed: 2026-11-30', 'so every question searches all four',
+    'rows for Help center, Confluence, and Jira, plus a status line',
+    'Retried once on a transient error (5xx, abort, connection reset, unparseable reply) if the cap has not fired',
+  ]) {
+    assert(!overview.includes(stale), `docs: the functionality overview no longer says "${stale}"`);
+  }
+  for (const heading of [
+    '### Sources and limits', '### Open web', '### Past support cases', '### Freshness', '### Coverage',
+    '### Confidence caps', '### Time gates', '## 16. Known limits',
+  ]) {
+    assert(overview.includes(heading), `docs: the functionality overview has "${heading}"`);
+  }
+  assert(/channels:history/.test(between(overview, '### Sources and limits', '### Open web')), 'docs: the overview names the channels:history scope for thread replies');
+  assert(/WEB_SEARCH_ENABLED/.test(between(overview, '### Open web', '### Past support cases')), 'docs: the overview names the web switch');
+  assert(/CASES_ENABLED/.test(between(overview, '### Past support cases', '### Freshness')), 'docs: the overview names the cases switch');
+
+  assert(history.includes('### 2026-12-01 — Deep research'), 'docs: HISTORY has a dated deep-research entry');
+  assert(skill.includes('src/claude/web-search.js') && skill.includes('src/claude/freshness.js'), 'docs: SKILL.md lists the new search and freshness files');
+  assert(!skill.includes('The modal shows only what is in that value'), 'docs: SKILL.md no longer says the Sources modal shows only the button value');
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 # IntegrationsBot — ServiceTitan Integrations Support
 
-Internal Slack bot for ServiceTitan integrations support people who own the case. Someone mentions `@IntegrationsBot` in a channel or sends it a DM, and the bot answers in that same thread: it searches Confluence (the Internal Product Documentation space), Jira, public Slack channels, and the ServiceTitan help center, then posts a card with what is going on, the steps to take, and, when another team should take the case, the channel to take it to and a draft to paste there. Accounting integrations (QuickBooks, Sage Intacct, NetSuite, Xero, and similar) get a keyword redirect to `#ask-partner-enabled-accounting-integrations`.
+Internal Slack bot for ServiceTitan integrations support people who own the case. Someone mentions `@IntegrationsBot` in a channel or sends it a DM, and the bot answers in that same thread: it searches Confluence (the Internal Product Documentation space), Jira, public Slack channels, the ServiceTitan help center, the open web, and, when configured, past support cases, then posts a card with what is going on, the steps to take, and, when another team should take the case, the channel to take it to and a draft to paste there. Accounting integrations (QuickBooks, Sage Intacct, NetSuite, Xero, and similar) get a keyword redirect to `#ask-partner-enabled-accounting-integrations`.
 
 ---
 
@@ -9,12 +9,25 @@ Internal Slack bot for ServiceTitan integrations support people who own the case
 One pipeline per question, capped at 60 seconds for the whole run (`src/claude/pipeline.js`):
 
 1. **Intake** — understands the question, decides what kind of question it is, and plans the searches. On a first message it may ask one clarifying question instead of answering.
-2. **Research** — searches Confluence, Jira, Slack, and the help center in parallel. An evaluator may refine the search once.
+2. **Research** — searches Confluence, Jira, Slack, the help center, the open web, and past support cases (when configured) in parallel, and reads the content of what it finds, not only titles. An evaluator judges the whole question and may refine the search once, in round 2, only when under 25 s have passed. Every result carries a date taken from its source; newer results come first, and the card warns when the newest source cited is over a year old.
 3. **Resolver** — writes the diagnosis, the steps, a confidence, and whether another team is needed.
 4. **Handoff channel** — only when another team is needed: picks one channel, or up to three suggestions, from the workspace channel list.
 5. **Reply** — only when the question mentions a customer: adds a paste-ready customer message.
 
 The card layout follows the kind of question: a short answer (plus a guide link when the answer names one) and up to 5 short steps for how-to and setup questions, a short answer and up to 3 steps for policy and troubleshooting questions, and the full research with up to 20 steps otherwise. Buttons: 📋 Full steps, 📝 Draft, 🔍 Sources, 👎 Wrong Answer, and 💬 New chat in DMs. The bot never posts into the handoff channel; a person pastes the draft. A message later in the same thread gets a short chat reply, not a new card.
+
+What each source reads, per question (the full detail, privacy rules and known limits are in [docs/functionality-overview.md](docs/functionality-overview.md)):
+
+| Source | Results | What the Resolver reads |
+|---|---|---|
+| Slack (public channels only) | 10 | Message text (up to 1,500 characters); for the top 4, the oldest 10 replies of the thread (600 characters each; needs `channels:history`) |
+| Confluence (Internal Product Documentation space only) | 8 | Page body, up to 16,000 characters |
+| Help center (`help.servicetitan.com`) | 8 | Titles; article text for the top 4 (up to 6,000 characters) |
+| Jira | 8 | Title, status, resolution; description for the top 3 (up to 1,200 characters) |
+| Open web | up to 3 searches | The search tool's findings and cited pages, labelled third-party and unverified. `WEB_SEARCH_ENABLED=false` turns it off |
+| Past support cases | 8 shown | Case number, component, status, date, scrubbed subject, issue and resolution, from Snowflake. Off unless `CASES_ENABLED=true` and the four `SNOWFLAKE_*` settings are set |
+
+The research text sent to the Resolver is capped at 150,000 characters (the lowest-ranked items of the largest source, which after the freshness sort are the oldest, are trimmed first; no source is dropped). A source that errors or times out is shown on the card as "could not check" and caps confidence at medium; the 🔍 Sources popup lists what was checked. Web and past-case text is never sent to the customer draft, and the auto-answer watcher never searches the web or past cases.
 
 Full behaviour reference (limits, caches, data files, feedback and knowledge flows): [docs/functionality-overview.md](docs/functionality-overview.md).
 
@@ -86,6 +99,7 @@ Create an app at [api.slack.com/apps](https://api.slack.com/apps), set the scope
 | Scope | Why |
 |---|---|
 | `search:read` | Slack history search (Web API `search.messages`) |
+| `channels:history` | Reads replies in public threads that search finds (`conversations.replies`). Without it replies are skipped and answers still work |
 | `channels:read`, `groups:read` | The handoff channel list (`conversations.list`, public and private channels) |
 
 Without a user token the bot still runs, but Slack history search is off. Only messages from channels Slack marks public are used in answers. The handoff channel list includes the private channels the token can see; whether that should stay is an open decision.
@@ -116,7 +130,7 @@ Without a user token the bot still runs, but Slack history search is off. Only m
 | `ANTHROPIC_API_KEY` | required | AI Gateway virtual-account token, sent as `x-api-key` |
 | `SLACK_APP_TOKEN` | unset | App-level token (`xapp-...`). Set → Socket Mode; unset → HTTP mode |
 | `PORT` | `3000` | HTTP port in HTTP mode |
-| `SLACK_USER_TOKEN` | unset | User token (`xoxp-...`) for Slack search (`search.messages`) and the handoff channel list. The placeholder `xoxp-replace-me` counts as unset (`.env.example` ships it commented out); the channel list then uses `SLACK_BOT_TOKEN` |
+| `SLACK_USER_TOKEN` | unset | User token (`xoxp-...`) for Slack search (`search.messages`), thread replies (`conversations.replies`), and the handoff channel list. The placeholder `xoxp-replace-me` counts as unset (`.env.example` ships it commented out); the channel list then uses `SLACK_BOT_TOKEN` |
 | `ATLASSIAN_EMAIL` | unset | Atlassian account email paired with the API tokens |
 | `ATLASSIAN_CONFLUENCE_API_TOKEN` | unset | Confluence token. The search needs `search:confluence` (or `read:content-details:confluence` when the picker has no classic scopes). The bot also reads each found page's body (`GET rest/api/content/{id}?expand=body.storage`), so the token must also be allowed to read page content (confirm the scope name in the Atlassian token UI). If that read is refused, the answer silently falls back to the 300-character search excerpt |
 | `ATLASSIAN_JIRA_API_TOKEN` | unset | Jira token. Issue search needs `read:issue-details:jira`, `read:field.default-value:jira`, `read:field.option:jira`, `read:field:jira`, and `read:group:jira`; with classic scopes only, `read:jira-work` |
@@ -124,7 +138,7 @@ Without a user token the bot still runs, but Slack history search is off. Only m
 | `ATLASSIAN_BASE_URL` | `https://servicetitan.atlassian.net` | Atlassian site. Links render as links only for `servicetitan.atlassian.net`; another site's links show as plain text |
 | `ATLASSIAN_CLOUD_ID` | looked up | Site cloud id. A token starting with `ATATT` is treated as scoped and called through `api.atlassian.com`, which needs the cloud id; when unset it is looked up from the site |
 | `INTBOT_GATEWAY_URL` | `https://servicetitanint.truefoundry.cloud/api/llm` | Gateway origin; calls go to `{origin}/v1/messages`. Ambient `ANTHROPIC_BASE_URL` is ignored |
-| `INTBOT_MODEL` | `integrationsbot-internal/chat-model` | Resolver and Reply model alias. Intake, the evaluator, the handoff choice, and help-center search always use `integrationsbot-internal/chat-model-fast`. The gateway accepts only these aliases (a raw model name gets a 403). Ambient `ANTHROPIC_MODEL` is ignored |
+| `INTBOT_MODEL` | `integrationsbot-internal/chat-model` | Resolver and Reply model alias. Intake, the evaluator, the handoff choice, help-center search, and open-web search always use `integrationsbot-internal/chat-model-fast`. The gateway accepts only these aliases (a raw model name gets a 403). Ambient `ANTHROPIC_MODEL` is ignored |
 | `CLAUDE_TIMEOUT_MS` | `90000` | Per-call timeout for the Resolver and Reply only. The whole pipeline has a fixed 60 s cap, so values above 60000 have no effect. The other model calls have a fixed 15 s timeout |
 | `CACHE_TTL_MS` | `3600000` (1 h) | Answer cache lifetime |
 | `CACHE_MIN_MS` | `30000` | Answers that finished in under this many ms are not cached |
@@ -137,6 +151,12 @@ Without a user token the bot still runs, but Slack history search is off. Only m
 | `FEEDBACK_REVIEW_CHANNEL_ID` | unset | Channel ID for Wrong Answer review cards and knowledge nomination cards. The bot must be a member. Unset → no review cards and no nominations |
 | `FEEDBACK_CHANNEL`, `FEEDBACK_CHANNEL_ID` | unset | Legacy aliases for `FEEDBACK_REVIEW_CHANNEL_ID` |
 | `MODERATOR_USER_IDS` | unset | Comma-separated Slack user IDs allowed to Approve or Reject. Unset → every Approve and Reject click is refused |
+| `WEB_SEARCH_ENABLED` | on | Open-web search through the gateway's `web_search` tool (at most 3 searches, 20 s timeout, no domain lock). Only the value `false` (letter case and surrounding spaces ignored) turns it off, everywhere. Never runs for the auto-answer watcher |
+| `CASES_ENABLED` | unset | Past support cases. Must be exactly `true`, and all four `SNOWFLAKE_*` variables must also be set, or the source stays off. Never runs for the auto-answer watcher |
+| `SNOWFLAKE_ACCOUNT_URL` | unset | Snowflake account URL for the SQL API (`POST {url}/api/v2/statements`). Must be https on `*.snowflakecomputing.com` with no port, so the token can only go to Snowflake |
+| `SNOWFLAKE_TOKEN` | unset | Programmatic access token, sent as a bearer token. Use a read-only role. A secret: only in `.env` |
+| `SNOWFLAKE_WAREHOUSE` | unset | Warehouse that runs the case query (6 s timeout) |
+| `SNOWFLAKE_ROLE` | unset | Role the case query runs as. It needs read access to `DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES` |
 | `AUTO_ANSWER_ENABLED` | `false` | `true` turns on the auto-answer channel watcher |
 | `AUTO_ANSWER_SOURCE_CHANNEL` | unset | Channel ID the watcher reads |
 | `AUTO_ANSWER_TARGET_CHANNEL` | unset | Channel ID where the watcher posts drafts |
@@ -156,7 +176,7 @@ Without a user token the bot still runs, but Slack history search is off. Only m
 npm test        # same as: node test.js
 ```
 
-Plain `assert`, no framework. Zero failures before any pull request. The suite is hermetic: `test/setup-env.js` runs first, removes ambient overrides (`INTBOT_*`, `QUALITY_*`, `AUTO_ANSWER_*`, Slack and Atlassian tokens, timeouts, and so on) and points dotenv at a file that does not exist, so your `.env` is never read. Tests that write feedback, nomination, knowledge, or quality files point them at temp files, never at `data/`.
+Plain `assert`, no framework. Zero failures before any pull request. The suite is hermetic: `test/setup-env.js` runs first, removes ambient overrides (`INTBOT_*`, `QUALITY_*`, `AUTO_ANSWER_*`, Slack and Atlassian tokens, the web and cases settings, timeouts, and so on) and points dotenv at a file that does not exist, so your `.env` is never read. Tests that write feedback, nomination, knowledge, or quality files point them at temp files, never at `data/`.
 
 To run it exactly as a fresh checkout would (no `.env`, no `data/`):
 
@@ -172,11 +192,11 @@ rm -rf "$TMPDIR/clean"; mkdir -p "$TMPDIR/clean" && rsync -a --exclude node_modu
 npm run cli     # same as: node cli.js
 ```
 
-Runs the real pipeline in a terminal, without Slack. It needs `ANTHROPIC_API_KEY` and calls the gateway, Atlassian, and Slack search exactly as the bot does. Type a question to get an answer. Commands: `/wrong` flags the last answer, `/feedback` lists approved corrections, `quit` or `exit` leaves.
+Runs the real pipeline in a terminal, without Slack. It needs `ANTHROPIC_API_KEY` and calls the gateway (including open-web search unless `WEB_SEARCH_ENABLED=false`), Atlassian, Slack search, and Snowflake (when the cases settings are set) exactly as the bot does. Type a question to get an answer. Commands: `/wrong` flags the last answer, `/feedback` lists approved corrections, `quit` or `exit` leaves.
 
 Caution: the CLI uses the real `data/` folder.
 - `/wrong` writes a pending record into the real `data/feedback-pending.json`. The CLI posts no review card. If a review channel was set when you ran it, the bot posts that card at its next start; otherwise the record just waits in the file. `/feedback` lists approved entries only, so a fresh `/wrong` does not show up there.
-- Every answer with help-center hits appends `[kb]` lines to the real `data/knowledge.md`, as the bot does.
+- Every answer with help-center hits appends `[kb]` lines (the top 5 hits) to the real `data/knowledge.md`, as the bot does.
 
 ---
 
@@ -186,9 +206,9 @@ All of these except `watch-pipeline.js` make live calls and read `.env`; `watch-
 
 | Script | What it does |
 |---|---|
-| `run-interpreter-fixtures.js` | Runs the 13 Intake fixtures in `test/fixtures/interpreter-queries.json` against the gateway |
-| `run-evaluator-fixtures.js` | Runs the 3 evaluator fixtures |
-| `run-answerer-fixtures.js` | Runs the 3 Resolver fixtures |
+| `run-interpreter-fixtures.js` | Runs the 16 Intake fixtures in `test/fixtures/interpreter-queries.json` against the gateway |
+| `run-evaluator-fixtures.js` | Runs the 6 evaluator fixtures |
+| `run-answerer-fixtures.js` | Runs the 8 Resolver fixtures |
 | `smoke-kb-search.js` | One live help-center search (optional query argument) |
 | `smoke-atlassian.js` | Checks the Atlassian tokens and calls Confluence and Jira once |
 | `watch-pipeline.js` | Live summary of the bot's `[pipeline]` log lines: `npm start 2>&1 \| node scripts/watch-pipeline.js` |
