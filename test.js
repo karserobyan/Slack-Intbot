@@ -59,7 +59,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { searchSlackMessages } from './src/slack/search-client.js';
 import { executeSearchPlan, ensureSourceCoverage } from './src/claude/search-executor.js';
-import { searchConfluence, searchJira, clearAtlassianCloudId } from './src/claude/atlassian-search.js';
+import { searchConfluence, searchJira, clearAtlassianCloudId, adfToText } from './src/claude/atlassian-search.js';
 import { mergeFoundRefs } from './src/claude/pipeline.js';
 import { INTERPRETER_PROMPT } from './src/claude/prompts/interpreter.js';
 import { runResolver, runReply } from './src/claude/answerer.js';
@@ -6753,6 +6753,321 @@ console.log('\n🔹 deep research: slack');
   globalThis.clearTimeout = realClearTimeout;
   AbortSignal.timeout = realAbortTimeout;
   delete process.env.SLACK_USER_TOKEN;
+}
+
+console.log('\n🔹 deep research: confluence and jira');
+{
+  const realFetch = globalThis.fetch;
+  const realSetTimeout = globalThis.setTimeout;
+  const realWarn = console.warn;
+  const envKeys = ['ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN', 'ATLASSIAN_CONFLUENCE_API_TOKEN', 'ATLASSIAN_JIRA_API_TOKEN', 'ATLASSIAN_BASE_URL', 'ATLASSIAN_CLOUD_ID'];
+  const savedEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+  try {
+    console.warn = () => {};
+    let shrinkTimer = 0;
+    globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, shrinkTimer && ms === shrinkTimer ? 20 : ms, ...args);
+    for (const key of envKeys) delete process.env[key];
+    clearAtlassianCloudId();
+
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    const aborted = () => new DOMException('aborted', 'AbortError');
+    const statusLog = () => {
+      const log = [];
+      log.onStatus = s => log.push(s);
+      return log;
+    };
+    const daysAgoMs = n => Date.now() - n * 86_400_000;
+    const isoAgo = n => todayIso(new Date(daysAgoMs(n)));
+    const stampAgo = n => new Date(daysAgoMs(n)).toISOString().replace('Z', '+0000');
+    const hangs = (url, opts) => new Promise((_, reject) => {
+      if (opts.signal.aborted) reject(opts.signal.reason);
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason));
+    });
+    const urlLineOk = (block, url) => block.endsWith(`\n   ${url}`) && block.split(url).length === 2;
+    const adf = text => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+
+    const noCredsConfluence = statusLog();
+    assert(await searchConfluence('zapier', { onStatus: noCredsConfluence.onStatus }) === null && noCredsConfluence.join() === 'skipped', 'confluence: no credentials reports skipped');
+    const noCredsJira = statusLog();
+    assert(await searchJira('zapier', { onStatus: noCredsJira.onStatus }) === null && noCredsJira.join() === 'skipped', 'jira: no credentials reports skipped');
+    assert(await searchConfluence('zapier') === null && await searchJira('zapier') === null, 'confluence and jira: no credentials still return null without a status callback');
+
+    process.env.ATLASSIAN_EMAIL = 'a@b.c';
+    process.env.ATLASSIAN_API_TOKEN = 't';
+    process.env.ATLASSIAN_BASE_URL = 'https://servicetitan.atlassian.net';
+
+    assert(adfToText({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a' }] }, { type: 'paragraph', content: [{ type: 'text', text: 'b' }] }] }) === 'a b', 'adfToText joins paragraphs with a space');
+    assert(adfToText({ type: 'paragraph', content: [{ type: 'text', text: 'foo' }, { type: 'text', text: 'bar', marks: [{ type: 'strong' }] }] }) === 'foobar', 'adfToText joins the pieces of one paragraph without a space');
+    assert(adfToText({ type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x' }] }] }, { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'y' }] }] }] }] }) === 'x y', 'adfToText reads text nested inside lists');
+    assert(adfToText({ type: 'paragraph', content: [{ type: 'text', text: 'one' }, { type: 'hardBreak' }, { type: 'text', text: 'two' }] }) === 'one two', 'adfToText turns a line break into a space');
+    assert(adfToText({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a' }] }, { type: 'paragraph' }, null, { type: 'paragraph', content: [{ type: 'text', text: 'b' }] }] }) === 'a b', 'adfToText skips empty paragraphs and null children');
+    assert([null, undefined, '', 'plain', 42, true, [], {}, { type: 'doc' }, { type: 'doc', content: 'x' }, { type: 'doc', content: { type: 'text', text: 'a' } }, { text: 7 }].every(odd => adfToText(odd) === ''), 'adfToText returns an empty string for null and odd input');
+    assert(adfToText({ type: 'text', text: 'lone' }) === 'lone', 'adfToText reads a lone text node');
+
+    let calls = [];
+    const pageUrl = id => `https://servicetitan.atlassian.net/wiki/spaces/IPD/pages/${id}/Page-${id}`;
+    const hit = (id, { lastModified, when, excerpt = `excerpt ${id}`, space = 'IPD' } = {}) => ({
+      title: `Page ${id}`,
+      content: { id: String(id), ...(when !== undefined && { version: { when } }) },
+      url: `/spaces/${space}/pages/${id}/Page-${id}`,
+      excerpt,
+      ...(lastModified !== undefined && { lastModified }),
+    });
+    const installConfluence = (results, onBody = id => `<p>body of ${id}</p>`) => {
+      calls = [];
+      globalThis.fetch = async (url, opts) => {
+        const u = new URL(String(url));
+        calls.push({ u, opts });
+        if (u.pathname === '/wiki/rest/api/search') return json({ results });
+        const page = u.pathname.match(/^\/wiki\/rest\/api\/content\/(\d+)$/);
+        if (page) {
+          const answer = await onBody(page[1], opts);
+          return answer instanceof Response ? answer : json({ body: { storage: { value: answer } } });
+        }
+        return new Response('{}', { status: 500 });
+      };
+    };
+    const bodyCalls = () => calls.filter(c => c.u.pathname.startsWith('/wiki/rest/api/content/'));
+    const confluenceRef = (result, id) => result.refs.find(ref => ref.url === pageUrl(id));
+    const confluenceBlock = (result, id) => result.blocks[result.refs.findIndex(ref => ref.url === pageUrl(id))];
+
+    installConfluence([hit(1)]);
+    const confluenceBasic = await searchConfluence('zapier workflow');
+    const searchCall = calls.find(c => c.u.pathname === '/wiki/rest/api/search');
+    assert(searchCall.u.searchParams.get('limit') === '8', 'confluence: the search asks for 8 results');
+    assert(searchCall.u.searchParams.get('expand') === 'content.version', 'confluence: the search expands content.version for the page date');
+    assert(searchCall.u.searchParams.get('cql').includes('space = "IPD"'), 'confluence: the search stays in the IPD space');
+    assert(Array.isArray(confluenceBasic.blocks) && confluenceBasic.blocks.length === confluenceBasic.refs.length && confluenceBasic.text === confluenceBasic.blocks.join('\n\n'), 'confluence: blocks line up with refs and text is the blocks joined');
+
+    installConfluence([
+      hit(11, { lastModified: '2026-09-01T10:00:00.000Z', when: '2020-01-01T00:00:00.000Z' }),
+      hit(12, { when: '2026-08-15T02:27:21.000+0000' }),
+      hit(13),
+      hit(14, { lastModified: 'garbage', when: '2026-08-15T02:27:21.000+0000' }),
+      hit(15, { lastModified: 20261201 }),
+      hit(16, { lastModified: '' }),
+      hit(17, { lastModified: { when: 'x' } }),
+      hit(18, { lastModified: '2099-01-01T00:00:00.000Z' }),
+      hit(19, { lastModified: '2026-02-31' }),
+    ]);
+    const dated = await searchConfluence('zapier workflow');
+    assert(dated.refs.length === 9, 'confluence: odd dates never drop a page');
+    assert(confluenceRef(dated, 11).date === '2026-09-01', 'confluence: the date comes from lastModified when it is there');
+    assert(confluenceRef(dated, 12).date === '2026-08-15', 'confluence: with no lastModified the date comes from content.version.when');
+    assert(confluenceRef(dated, 13).date === null, 'confluence: a page with no date has date null');
+    assert(confluenceRef(dated, 14).date === null, 'confluence: a garbage lastModified gives date null');
+    assert([15, 16, 17, 19].every(id => confluenceRef(dated, id).date === null), 'confluence: numeric, empty, object and impossible dates give date null');
+    assert(confluenceRef(dated, 18).date === '2099-01-01', 'confluence: a future date is kept');
+    installConfluence([hit(1, { lastModified: '2021-03-01T00:00:00.000Z' }), hit(2, { lastModified: '2099-01-01T00:00:00.000Z' })]);
+    assert((await searchConfluence('zapier workflow')).refs[0].date === '2099-01-01', 'confluence: a future date counts as fresh and sorts ahead of an old page');
+    assert(confluenceBlock(dated, 11).split('\n')[0] === '[Confluence] Page 11 [2026-09-01]', 'confluence: the block header ends with the page date in brackets');
+    assert(confluenceBlock(dated, 13).split('\n')[0] === '[Confluence] Page 13 [date unknown]', 'confluence: an undated page says date unknown');
+
+    installConfluence([hit(21), hit(22)]);
+    const shallow = await searchConfluence('zapier workflow', { deep: false });
+    assert(bodyCalls().length === 0, 'confluence: deep false opens no page body');
+    assert(shallow.blocks.length === 2 && shallow.blocks[0].includes('excerpt 21') && !shallow.blocks[0].includes('body of'), 'confluence: deep false uses the search excerpt');
+    const deepPages = await searchConfluence('zapier workflow');
+    assert(bodyCalls().length === 2 && deepPages.blocks.every(block => block.includes('body of') && !block.includes('excerpt')), 'confluence: deep reads each page body by default');
+    const deepTrue = await searchConfluence('zapier workflow', { deep: true });
+    assert(deepTrue.blocks[0].includes('body of 21'), 'confluence: deep true reads page bodies');
+
+    installConfluence([
+      hit(31, { lastModified: stampAgo(900) }),
+      hit(32, { lastModified: stampAgo(10) }),
+      hit(33),
+      hit(34, { lastModified: stampAgo(20) }),
+      hit(35, { lastModified: stampAgo(500) }),
+      hit(36, { lastModified: stampAgo(1000) }),
+    ]);
+    const sorted = await searchConfluence('zapier workflow');
+    assert(sorted.refs.map(ref => ref.url).join() === [32, 34, 33, 35, 31, 36].map(pageUrl).join(), 'confluence: fresh pages come first, undated count as aging, old come last, and search order holds inside a band');
+    assert(sorted.blocks.every((block, i) => block.startsWith(`[Confluence] ${sorted.refs[i].title} [`) && urlLineOk(block, sorted.refs[i].url)), 'confluence: each block stays with its ref after the sort');
+    assert(sorted.refs[0].date === isoAgo(10) && sorted.refs.at(-1).date === isoAgo(1000), 'confluence: the Atlassian date format becomes YYYY-MM-DD');
+    assert(bodyCalls().length === 6, 'confluence: every page body is read');
+
+    installConfluence([hit(41, { lastModified: '2026-09-01T10:00:00.000Z' })]);
+    const layout = await searchConfluence('zapier workflow');
+    assert(layout.blocks[0] === `[Confluence] Page 41 [2026-09-01]\n   body of 41\n   ${pageUrl(41)}`, 'confluence: the block is a header, the body and the url indented three spaces on the last line');
+    assert(!JSON.stringify(layout.refs).includes('body of 41') && !('id' in layout.refs[0]), 'confluence: the ref carries neither the page body nor the internal id');
+
+    installConfluence([hit(51), hit(52)], id => (id === '51' ? `<p>${'a'.repeat(15999)}😀${'b'.repeat(500)}</p>` : `<p>${'c'.repeat(20000)}</p>`));
+    const capped = await searchConfluence('zapier workflow');
+    const bodyLine = block => block.split('\n')[1].trim();
+    assert(bodyLine(capped.blocks[0]) === `${'a'.repeat(15999)}…`, 'confluence: a body cut through an emoji drops the half emoji at the 16,000 cap');
+    assert(bodyLine(capped.blocks[1]) === `${'c'.repeat(16000)}…`, 'confluence: a long page body is cut at 16,000 characters');
+    assert(capped.blocks.every(block => block.isWellFormed()) && capped.text.isWellFormed(), 'confluence: the capped text is well-formed');
+    installConfluence([hit(53, { excerpt: `${'e'.repeat(299)}😀${'f'.repeat(50)}` }), hit(54, { excerpt: 'g'.repeat(400) })]);
+    const excerpts = await searchConfluence('zapier workflow', { deep: false });
+    assert(confluenceRef(excerpts, 53).excerpt === 'e'.repeat(299) && confluenceRef(excerpts, 54).excerpt === 'g'.repeat(300), 'confluence: the excerpt is cut at 300 characters without a half emoji');
+    assert(excerpts.blocks.every(block => block.isWellFormed()), 'confluence: the excerpt blocks are well-formed');
+
+    installConfluence([hit(61), hit(62), hit(63)], (id) => {
+      if (id === '61') return new Response('{}', { status: 500 });
+      if (id === '62') throw new Error('body fetch broke');
+      return '<p>body of 63</p>';
+    });
+    const bodyFails = statusLog();
+    const partialBodies = await searchConfluence('zapier workflow', { onStatus: bodyFails.onStatus });
+    assert(partialBodies.refs.length === 3 && confluenceBlock(partialBodies, 61).includes('excerpt 61') && confluenceBlock(partialBodies, 62).includes('excerpt 62') && confluenceBlock(partialBodies, 63).includes('body of 63'), 'confluence: a page body that fails falls back to its excerpt and loses nothing else');
+    assert(bodyFails.length === 0, 'confluence: a failed page body is not a failed search');
+
+    shrinkTimer = 15000;
+    installConfluence([hit(71), hit(72)], hangs);
+    const timerStatus = statusLog();
+    const timedBodies = await searchConfluence('zapier workflow', { onStatus: timerStatus.onStatus });
+    shrinkTimer = 0;
+    assert(timedBodies !== null && timedBodies.refs.length === 2 && timedBodies.blocks.every(block => block.includes('excerpt')) && bodyCalls().every(c => c.opts.signal.aborted), 'confluence: the 15 s timer aborting mid-bodies keeps the results with their excerpts');
+    assert(timerStatus.length === 0, 'confluence: the 15 s timer aborting mid-bodies is not a failed search');
+
+    const external = new AbortController();
+    installConfluence([hit(81), hit(82)], () => {
+      external.abort();
+      throw aborted();
+    });
+    const abortedBodies = await searchConfluence('zapier workflow', { signal: external.signal });
+    assert(abortedBodies !== null && abortedBodies.refs.length === 2 && abortedBodies.blocks.every(block => block.includes('excerpt')), 'confluence: a pipeline abort mid-bodies keeps the results with their excerpts');
+
+    installConfluence([hit(91, { space: 'ENG' }), hit(92, { space: 'ENG' })]);
+    const wrongSpace = statusLog();
+    assert(JSON.stringify(await searchConfluence('zapier workflow', { onStatus: wrongSpace.onStatus })) === '{"text":null,"refs":[]}' && wrongSpace.length === 0, 'confluence: pages outside IPD give empty results, not a failure');
+    installConfluence([]);
+    const emptyConfluence = statusLog();
+    assert(JSON.stringify(await searchConfluence('zapier workflow', { onStatus: emptyConfluence.onStatus })) === '{"text":null,"refs":[]}' && emptyConfluence.length === 0, 'confluence: no results give empty results without a status');
+
+    globalThis.fetch = async () => new Response('{}', { status: 500 });
+    const http500 = statusLog();
+    assert(await searchConfluence('zapier workflow', { onStatus: http500.onStatus }) === null && http500.join() === 'failed', 'confluence: an HTTP 500 reports failed');
+    globalThis.fetch = async () => { throw new Error('network down'); };
+    const thrown = statusLog();
+    assert(await searchConfluence('zapier workflow', { onStatus: thrown.onStatus }) === null && thrown.join() === 'failed', 'confluence: a thrown fetch reports failed');
+    const preAborted = new AbortController();
+    preAborted.abort();
+    globalThis.fetch = async (url, opts) => hangs(url, opts);
+    const abortedSearch = statusLog();
+    assert(await searchConfluence('zapier workflow', { signal: preAborted.signal, onStatus: abortedSearch.onStatus }) === null && abortedSearch.join() === 'failed', 'confluence: an aborted search reports failed');
+    shrinkTimer = 15000;
+    const timedOut = statusLog();
+    assert(await searchConfluence('zapier workflow', { onStatus: timedOut.onStatus }) === null && timedOut.join() === 'failed', 'confluence: a search that outlives its timer reports failed');
+    shrinkTimer = 0;
+
+    let jiraCalls = [];
+    const issue = (key, fields = {}) => ({
+      key,
+      fields: { summary: `Summary ${key}`, status: { name: 'Open' }, resolution: null, ...fields },
+    });
+    const installJira = (issues) => {
+      jiraCalls = [];
+      globalThis.fetch = async (url, opts) => {
+        const u = new URL(String(url));
+        jiraCalls.push({ u, opts });
+        if (u.pathname === '/rest/api/3/search/jql') return json({ issues });
+        return new Response('{}', { status: 500 });
+      };
+    };
+    const issueUrl = key => `https://servicetitan.atlassian.net/browse/${key}`;
+    const jiraRef = (result, key) => result.refs.find(ref => ref.url === issueUrl(key));
+    const jiraBlock = (result, key) => result.blocks[result.refs.findIndex(ref => ref.url === issueUrl(key))];
+
+    installJira([issue('INT-1')]);
+    const jiraBasic = await searchJira('zapier workflow');
+    const jiraBody = JSON.parse(jiraCalls[0].opts.body);
+    assert(jiraBody.maxResults === 8, 'jira: the search asks for 8 issues');
+    assert(JSON.stringify(jiraBody.fields) === JSON.stringify(['summary', 'status', 'updated', 'resolution', 'description']), 'jira: the search asks for summary, status, updated, resolution and description');
+    assert(jiraBody.jql.endsWith('ORDER BY updated DESC') && jiraCalls.length === 1, 'jira: one search request, newest first');
+    assert(Array.isArray(jiraBasic.blocks) && jiraBasic.blocks.length === jiraBasic.refs.length && jiraBasic.text === jiraBasic.blocks.join('\n\n'), 'jira: blocks line up with refs and text is the blocks joined');
+
+    installJira([
+      issue('D-1', { updated: '2026-09-01T10:00:00.000+0000' }),
+      issue('D-2', { updated: 'not a date' }),
+      issue('D-3', { updated: 20261201 }),
+      issue('D-4', { updated: '' }),
+      issue('D-5', { updated: { when: 'x' } }),
+      issue('D-6', { updated: null }),
+      issue('D-7'),
+      issue('D-8', { updated: '2099-01-01T00:00:00.000+0000' }),
+    ]);
+    const jiraDated = await searchJira('zapier workflow');
+    assert(jiraDated.refs.length === 8, 'jira: odd dates never drop an issue');
+    assert(jiraRef(jiraDated, 'D-1').date === '2026-09-01', 'jira: the date comes from fields.updated');
+    assert(['D-2', 'D-3', 'D-4', 'D-5', 'D-6', 'D-7'].every(key => jiraRef(jiraDated, key).date === null), 'jira: a garbage, numeric, empty, object, null or missing updated gives date null');
+    assert(jiraRef(jiraDated, 'D-8').date === '2099-01-01', 'jira: a future date is kept');
+    installJira([issue('D-9', { updated: '2021-03-01T00:00:00.000+0000' }), issue('D-10', { updated: '2099-01-01T00:00:00.000+0000' })]);
+    assert((await searchJira('zapier workflow')).refs[0].date === '2099-01-01', 'jira: a future date counts as fresh and sorts ahead of an old issue');
+    assert(jiraBlock(jiraDated, 'D-7') === `[Jira] D-7 — Summary D-7 [Open] [date unknown]\n   ${issueUrl('D-7')}`, 'jira: an issue with no date and no description still renders');
+
+    installJira([issue('H-1', { status: { name: 'Done' }, resolution: { name: 'Fixed' }, updated: '2026-09-01T10:00:00.000+0000' }), issue('H-2', { status: { name: 'In Progress' } })]);
+    const headers = await searchJira('zapier workflow');
+    assert(jiraBlock(headers, 'H-1').split('\n')[0] === '[Jira] H-1 — Summary H-1 [Done, Fixed] [2026-09-01]', 'jira: the header shows status, resolution and date');
+    assert(jiraBlock(headers, 'H-2').split('\n')[0] === '[Jira] H-2 — Summary H-2 [In Progress] [date unknown]', 'jira: an unresolved issue shows only its status');
+    assert(jiraRef(headers, 'H-1').resolution === 'Fixed' && jiraRef(headers, 'H-2').resolution === '', 'jira: the ref carries the resolution name, or an empty string');
+    assert(jiraRef(headers, 'H-1').status === 'Done' && jiraRef(headers, 'H-1').title === 'H-1 — Summary H-1' && jiraRef(headers, 'H-1').type === 'jira', 'jira: the ref keeps its status, title and type');
+    assert(headers.blocks.every((block, i) => urlLineOk(block, headers.refs[i].url) && block.startsWith(`[Jira] ${headers.refs[i].title} [`)), 'jira: each block ends with its url on its own indented line and appears once');
+
+    const longPlain = 'd'.repeat(1500);
+    installJira([
+      issue('O-1', { updated: stampAgo(900), description: adf('old one') }),
+      issue('O-2', { updated: stampAgo(1000), description: adf('old two') }),
+      issue('F-1', { updated: stampAgo(5), description: adf('fresh one') }),
+      issue('F-2', { updated: stampAgo(6), description: 'fresh two plain' }),
+      issue('F-3', { updated: stampAgo(7), description: adf('fresh three') }),
+      issue('F-4', { updated: stampAgo(8), description: 'fresh four plain' }),
+      issue('F-5', { updated: stampAgo(9), description: adf('fresh five') }),
+    ]);
+    const described = await searchJira('zapier workflow');
+    assert(described.refs.map(ref => ref.title.split(' ')[0]).join() === 'F-1,F-2,F-3,F-4,F-5,O-1,O-2', 'jira: fresh issues come first and search order holds inside a band');
+    assert(jiraBlock(described, 'F-1').includes('\n   fresh one\n') && jiraBlock(described, 'F-3').includes('\n   fresh three\n'), 'jira: an ADF description becomes plain text');
+    assert(jiraBlock(described, 'F-2').includes('\n   fresh two plain\n'), 'jira: a plain string description becomes text');
+    assert(!jiraBlock(described, 'F-4').includes('fresh four') && !jiraBlock(described, 'F-5').includes('fresh five') && !jiraBlock(described, 'O-1').includes('old one'), 'jira: only the top 3 issues after the band sort carry a description');
+    assert(jiraCalls.length === 1, 'jira: descriptions come from the search, with no extra request');
+    const shallowJira = await searchJira('zapier workflow', { deep: false });
+    assert(shallowJira.blocks.every(block => block.split('\n').length === 2), 'jira: deep false leaves the descriptions out');
+
+    installJira([
+      issue('C-1', { updated: stampAgo(5), description: longPlain }),
+      issue('C-2', { updated: stampAgo(6), description: adf('e'.repeat(1199) + '😀' + 'f'.repeat(100)) }),
+      issue('C-3', { updated: stampAgo(7), description: 'line one\n\n  line two\n' }),
+    ]);
+    const capDescriptions = await searchJira('zapier workflow');
+    assert(jiraBlock(capDescriptions, 'C-1').split('\n')[1] === `   ${'d'.repeat(1200)}`, 'jira: a long description is cut at 1,200 characters');
+    assert(jiraBlock(capDescriptions, 'C-2').split('\n')[1] === `   ${'e'.repeat(1199)}` && capDescriptions.blocks.every(block => block.isWellFormed()) && capDescriptions.text.isWellFormed(), 'jira: a description cut through an emoji drops the half emoji');
+    assert(jiraBlock(capDescriptions, 'C-3') === `[Jira] C-3 — Summary C-3 [Open] [${isoAgo(7)}]\n   line one line two\n   ${issueUrl('C-3')}`, 'jira: a description with line breaks stays on one line above the url');
+    installJira([
+      issue('C-4', { updated: stampAgo(8), description: adf('') }),
+      issue('C-5', { updated: stampAgo(9), description: 42 }),
+      issue('C-6', { updated: stampAgo(10), description: { type: 'doc', content: 'broken' } }),
+    ]);
+    const oddDescriptions = await searchJira('zapier workflow');
+    assert(oddDescriptions.refs.length === 3 && oddDescriptions.blocks.every(block => block.split('\n').length === 2), 'jira: an empty, numeric or malformed description is left out and the issue still renders');
+
+    installJira([]);
+    const emptyJira = statusLog();
+    assert(JSON.stringify(await searchJira('zapier workflow', { onStatus: emptyJira.onStatus })) === '{"text":null,"refs":[]}' && emptyJira.length === 0, 'jira: no results give empty results without a status');
+    assert(JSON.stringify(await searchJira('??')) === '{"text":null,"refs":[]}', 'jira: a query with no usable words gives empty results');
+
+    globalThis.fetch = async () => new Response('{}', { status: 500 });
+    const jira500 = statusLog();
+    assert(await searchJira('zapier workflow', { onStatus: jira500.onStatus }) === null && jira500.join() === 'failed', 'jira: an HTTP 500 reports failed');
+    globalThis.fetch = async () => { throw new Error('network down'); };
+    const jiraThrown = statusLog();
+    assert(await searchJira('zapier workflow', { onStatus: jiraThrown.onStatus }) === null && jiraThrown.join() === 'failed', 'jira: a thrown fetch reports failed');
+    globalThis.fetch = async (url, opts) => hangs(url, opts);
+    const jiraAborted = statusLog();
+    assert(await searchJira('zapier workflow', { signal: preAborted.signal, onStatus: jiraAborted.onStatus }) === null && jiraAborted.join() === 'failed', 'jira: an aborted search reports failed');
+    shrinkTimer = 8000;
+    const jiraTimedOut = statusLog();
+    assert(await searchJira('zapier workflow', { onStatus: jiraTimedOut.onStatus }) === null && jiraTimedOut.join() === 'failed', 'jira: a search that outlives its timer reports failed');
+    shrinkTimer = 0;
+  } finally {
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realSetTimeout;
+    console.warn = realWarn;
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    clearAtlassianCloudId();
+  }
 }
 
 await rm(testDataDir, { recursive: true, force: true });
