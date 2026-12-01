@@ -6290,6 +6290,165 @@ console.log('\n🔹 deep research: freshness core');
   assert(!/[<>&@]/.test(veryOldLine + oldLine + oldNoUndated), 'the warning lines carry no Slack control characters');
 }
 
+import {
+  RESEARCH_BUDGET_CHARS, SOURCE_CAPS, refKey, buildText, mergeSearchResults, applyResearchBudget,
+} from './src/claude/research.js';
+
+console.log('\n🔹 deep research: merge and budget');
+{
+  const daysAgo = n => todayIso(new Date(Date.now() - n * 86_400_000));
+  const item = (url, date) => ({ ref: { url, title: url, ...(date !== undefined && { date }) }, block: `block of ${url}` });
+  const result = (items, extra = {}) => {
+    const built = { refs: items.map(i => i.ref), blocks: items.map(i => i.block), ...extra };
+    return { ...built, text: buildText(built) };
+  };
+  const urls = r => r.refs.map(ref => ref.url).join(',');
+
+  assert(RESEARCH_BUDGET_CHARS === 150000, 'the research budget is 150,000 characters');
+  assert.deepEqual(SOURCE_CAPS, { slack: 10, confluence: 8, jira: 8, kb: 8, web: 10, cases: 8 }, 'the per-source caps');
+  assert(refKey({ url: 'https://a.test/x' }) === 'https://a.test/x' && refKey({ caseNumber: '01234567' }) === '01234567', 'refKey is the url or the case number');
+  assert(refKey({ url: 'https://a.test/x', caseNumber: '01234567' }) === 'https://a.test/x', 'refKey prefers the url');
+  assert(refKey({}) === '' && refKey({ url: '', title: 'x' }) === '', 'refKey is empty for a ref with neither');
+  assert(buildText({ header: 'H', blocks: ['a', 'b'] }) === 'H\n\na\n\nb', 'buildText puts the header first, blocks separated by a blank line');
+  assert(buildText({ blocks: ['a', 'b'] }) === 'a\n\nb' && buildText({ header: '', blocks: ['a'] }) === 'a', 'buildText skips a missing or empty header');
+  assert(buildText({ blocks: [] }) === '' && buildText({ header: 'H', blocks: [] }) === 'H', 'buildText of no blocks is the header or empty');
+
+  const first = result([item('https://a.test/a'), item('https://a.test/b')], { header: 'H1', total: 12, priority: 'high' });
+  const second = result([item('https://a.test/b'), item('https://a.test/c')], { header: 'H2', total: 99 });
+  second.blocks[0] = 'second block of b';
+  const firstSnapshot = JSON.stringify(first);
+  const secondSnapshot = JSON.stringify(second);
+  const merged = mergeSearchResults(first, second, { cap: 10 });
+  assert(urls(merged) === 'https://a.test/a,https://a.test/b,https://a.test/c', 'merge: union by url with the first result first');
+  assert(merged.blocks.join('|') === 'block of https://a.test/a|block of https://a.test/b|block of https://a.test/c', 'merge: a duplicate keeps the first result\'s block');
+  assert(merged.header === 'H1' && merged.total === 12 && merged.priority === 'high', 'merge keeps the first result\'s header, total and priority');
+  assert(merged.text === `H1\n\n${merged.blocks.join('\n\n')}`, 'merge rebuilds text as header plus blocks');
+  assert(merged.blocks.length === merged.refs.length, 'merge keeps blocks and refs the same length');
+  assert(JSON.stringify(first) === firstSnapshot && JSON.stringify(second) === secondSnapshot, 'merge does not mutate its inputs');
+
+  const olderFirst = result([item('https://a.test/old2022', daysAgo(1500)), item('https://a.test/mid', daysAgo(500))]);
+  const newerSecond = result([item('https://a.test/new2026', daysAgo(10))]);
+  const byBand = mergeSearchResults(olderFirst, newerSecond, { cap: 10 });
+  assert(urls(byBand) === 'https://a.test/new2026,https://a.test/mid,https://a.test/old2022', 'merge: a newer item from the second result sorts ahead of an older one from the first');
+  assert(byBand.refs.every((ref, i) => byBand.blocks[i] === `block of ${ref.url}`), 'merge keeps every block with its own ref after sorting');
+  const cut = mergeSearchResults(olderFirst, newerSecond, { cap: 2 });
+  assert(urls(cut) === 'https://a.test/new2026,https://a.test/mid' && cut.blocks.length === 2, 'merge: the cap cuts the oldest items');
+  assert(cut.refs.every((ref, i) => cut.blocks[i] === `block of ${ref.url}`) && cut.text === buildText(cut), 'merge: after the cap, blocks still match refs and text is rebuilt');
+  const sameBand = mergeSearchResults(
+    result([item('https://a.test/f1', daysAgo(5)), item('https://a.test/f2', daysAgo(50))]),
+    result([item('https://a.test/f3', daysAgo(1))]),
+    { cap: 10 },
+  );
+  assert(urls(sameBand) === 'https://a.test/f1,https://a.test/f2,https://a.test/f3', 'merge: the order inside a band is the first result, then the second');
+
+  assert(mergeSearchResults(null, null, { cap: 8 }) === null, 'merge of two nulls is null');
+  const stale = { ...first, text: 'stale text' };
+  const onlyFirst = mergeSearchResults(stale, null, { cap: 8 });
+  assert(urls(onlyFirst) === 'https://a.test/a,https://a.test/b' && onlyFirst.header === 'H1' && onlyFirst.total === 12, 'merge(x, null) returns x\'s content');
+  assert(onlyFirst.text === 'H1\n\nblock of https://a.test/a\n\nblock of https://a.test/b', 'merge(x, null) rebuilds the text');
+  const onlySecond = mergeSearchResults(null, second, { cap: 8 });
+  assert(urls(onlySecond) === 'https://a.test/b,https://a.test/c' && onlySecond.header === 'H2' && onlySecond.blocks[0] === 'second block of b', 'merge(null, x) returns x\'s content');
+  const lateHeader = mergeSearchResults(result([item('https://a.test/a')]), second, { cap: 8 });
+  assert(lateHeader.header === 'H2', 'merge falls back to the second result\'s header');
+  assert(!('header' in mergeSearchResults(result([item('https://a.test/a')]), result([item('https://a.test/b')]), { cap: 8 })), 'merge adds no header when neither result has one');
+
+  const caseItem = (caseNumber, date) => ({ ref: { type: 'case', caseNumber, title: `Case ${caseNumber}`, sensitive: true, date }, block: `case block ${caseNumber}` });
+  const cases = mergeSearchResults(
+    result([caseItem('01000001', daysAgo(30))], { header: 'Matches: 3 past cases in total; the newest 1 are shown.', total: 3 }),
+    result([caseItem('01000001', daysAgo(30)), caseItem('01000002', daysAgo(40))]),
+    { cap: 8 },
+  );
+  assert(cases.refs.map(r => r.caseNumber).join(',') === '01000001,01000002' && cases.total === 3 && cases.refs.every(r => r.sensitive === true), 'merge: case refs merge by case number and keep their fields');
+
+  const keyless = mergeSearchResults(
+    result([{ ref: { title: 'no key' }, block: 'keyless block' }, item('https://a.test/a'), item('https://a.test/a')]),
+    result([{ ref: { url: '', title: 'empty key' }, block: 'empty key block' }]),
+    { cap: 8 },
+  );
+  assert(urls(keyless) === 'https://a.test/a' && keyless.blocks.length === 1 && !keyless.text.includes('keyless'), 'merge drops refs without a key and repeats within one result');
+  const empty = mergeSearchResults(result([]), result([]), { cap: 8 });
+  assert(empty.refs.length === 0 && empty.blocks.length === 0 && empty.text === '', 'merge of two empty results is an empty result, not null');
+
+  const totalChars = results => Object.values(results).reduce((sum, r) => sum + (r?.text?.length ?? 0), 0);
+  const makeSource = (name, count, size, extra = {}) => {
+    const built = { refs: [], blocks: [], ...extra };
+    for (let i = 0; i < count; i++) {
+      const url = `https://example.test/${name}/${i}`;
+      const head = `${i + 1}. ${name} ${i} `;
+      const tail = `\n   ${url}`;
+      built.refs.push({ url, title: `${name} ${i}` });
+      built.blocks.push(head + 'x'.repeat(size - head.length - tail.length) + tail);
+    }
+    return { ...built, text: buildText(built) };
+  };
+  const stubOfBlock = (block, ref) => block.slice(0, 400) + `\n   ${ref.url}`;
+
+  const heavy = { slack: makeSource('slack', 10, 8000), confluence: makeSource('confluence', 10, 8000), jira: makeSource('jira', 10, 8000), kb: null, web: null, cases: null };
+  const heavySnapshot = JSON.stringify(heavy);
+  assert(totalChars(heavy) > 150000, 'budget fixture: three sources over the budget');
+  const budgeted = applyResearchBudget(heavy, 150000);
+  assert(totalChars(budgeted) <= 150000, 'budget: the summed text fits the limit');
+  assert(totalChars(applyResearchBudget(heavy)) <= RESEARCH_BUDGET_CHARS, 'budget: the limit defaults to the research budget');
+  assert(JSON.stringify(heavy) === heavySnapshot, 'budget does not mutate its input');
+  for (const name of ['slack', 'confluence', 'jira']) {
+    const before = heavy[name];
+    const after = budgeted[name];
+    assert(after.refs.length === before.refs.length && after.blocks.length === before.blocks.length && after.refs === before.refs, `budget: ${name} keeps every ref`);
+    assert(after.blocks[0] === before.blocks[0], `budget: ${name} keeps its first block intact`);
+    assert(after.text === buildText(after), `budget: ${name} text is rebuilt from its blocks`);
+    const cutBlocks = after.blocks.map((block, i) => [block, i]).filter(([block, i]) => block !== before.blocks[i]);
+    assert(cutBlocks.length > 0 && cutBlocks.every(([block, i]) => block === stubOfBlock(before.blocks[i], before.refs[i])), `budget: ${name} cut blocks keep their first 400 characters and end with their url`);
+  }
+  assert(budgeted.kb === null && budgeted.web === null && budgeted.cases === null && Object.keys(budgeted).join() === Object.keys(heavy).join(), 'budget: a null source stays null and no source is dropped');
+
+  const underLimit = { slack: makeSource('slack', 3, 1000), kb: null, web: makeSource('web', 2, 500) };
+  const underSnapshot = JSON.stringify(underLimit);
+  assert.deepEqual(applyResearchBudget(underLimit, 150000), underLimit, 'budget: under the limit the contents are unchanged');
+  assert(JSON.stringify(underLimit) === underSnapshot, 'budget: under the limit the input is untouched');
+
+  const withWeb = { slack: makeSource('slack', 8, 7500), web: makeSource('web', 10, 12000, { header: 'Findings written by a search assistant from these pages; they may be wrong:' }) };
+  const webBudgeted = applyResearchBudget(withWeb, 150000);
+  assert(webBudgeted.web.text === withWeb.web.text && webBudgeted.web.blocks.join() === withWeb.web.blocks.join(), 'budget: the web source is left alone');
+  assert(webBudgeted.slack.blocks.slice(1).some((block, i) => block !== withWeb.slack.blocks[i + 1]), 'budget: web text counts toward the limit, so the other sources give way');
+
+  const order = { slack: makeSource('slack', 3, 10000), confluence: makeSource('confluence', 3, 9000) };
+  const ordered = applyResearchBudget(order, 40000);
+  assert(ordered.slack.blocks[2] === stubOfBlock(order.slack.blocks[2], order.slack.refs[2]) && ordered.confluence.blocks[2] === stubOfBlock(order.confluence.blocks[2], order.confluence.refs[2]), 'budget: each cut goes to the source with the most characters, last block first');
+  assert(ordered.slack.blocks[1] === order.slack.blocks[1] && ordered.confluence.blocks[1] === order.confluence.blocks[1] && totalChars(ordered) <= 40000, 'budget: it stops cutting as soon as the text fits');
+  const deeper = applyResearchBudget({ slack: makeSource('slack', 3, 10000), kb: makeSource('kb', 3, 2000) }, 17000);
+  assert(deeper.slack.blocks[2].length < 500 && deeper.slack.blocks[1].length < 500 && deeper.slack.blocks[0].length === 10000, 'budget: a block already cut is skipped and the previous block is cut next');
+  assert(deeper.kb.text === makeSource('kb', 3, 2000).text, 'budget: a smaller source is left alone while a larger one can still give way');
+
+  const caseSource = { cases: makeSource('case', 4, 6000, { header: 'Matches: 40 past cases in total; the newest 4 are shown.', total: 40 }) };
+  caseSource.cases.refs.forEach((ref, i) => { delete ref.url; ref.caseNumber = `0100000${i}`; ref.sensitive = true; });
+  const caseBudgeted = applyResearchBudget(caseSource, 10000);
+  assert(caseBudgeted.cases.header === caseSource.cases.header && caseBudgeted.cases.total === 40 && caseBudgeted.cases.refs.every(r => r.sensitive === true), 'budget: a trimmed source keeps its header, total and ref fields');
+  assert(caseBudgeted.cases.blocks[3] === caseSource.cases.blocks[3].slice(0, 400) && caseBudgeted.cases.text.startsWith('Matches: 40'), 'budget: a ref without a url is cut to 400 characters with no url line');
+
+  assert.deepEqual(applyResearchBudget({ slack: null, confluence: null, jira: null, kb: null, web: null, cases: null }, 0), { slack: null, confluence: null, jira: null, kb: null, web: null, cases: null }, 'budget: all sources null returns them unchanged');
+  assert.deepEqual(applyResearchBudget({}, 0), {}, 'budget: no sources returns an empty object');
+  const emptySources = { slack: { text: '', refs: [], blocks: [] }, jira: { text: null, refs: [] }, kb: { text: 'Matches: 0', refs: [], blocks: [], header: 'Matches: 0' } };
+  assert.deepEqual(applyResearchBudget(emptySources, 0), emptySources, 'budget: sources with no refs or blocks, even a text-less one, come back unchanged and do not loop');
+  const atStub = {};
+  for (const name of ['slack', 'kb']) {
+    const built = { refs: [], blocks: [] };
+    for (let i = 0; i < 5; i++) {
+      const url = `https://example.test/${name}/${i}`;
+      built.refs.push({ url, title: `${name} ${i}` });
+      built.blocks.push(`${'y'.repeat(i === 0 ? 3000 : 400)}\n   ${url}`);
+    }
+    atStub[name] = { ...built, text: buildText(built) };
+  }
+  atStub.kb.blocks.push('short');
+  atStub.kb.refs.push({ url: 'https://example.test/kb/short', title: 'short' });
+  atStub.kb.text = buildText(atStub.kb);
+  assert.deepEqual(applyResearchBudget(atStub, 100), atStub, 'budget: blocks already at stub size, or smaller, end the loop with nothing changed');
+  const lone = { slack: makeSource('slack', 1, 200000) };
+  assert.deepEqual(applyResearchBudget(lone, 1000), lone, 'budget: one oversized block is the first block, so it is kept whole');
+  const hopeless = applyResearchBudget({ slack: makeSource('slack', 3, 10000), jira: makeSource('jira', 1, 90000) }, 50000);
+  assert(hopeless.jira.text.length === 90000 && hopeless.slack.blocks[1].length < 500 && hopeless.slack.blocks[2].length < 500 && hopeless.slack.blocks[0].length === 10000, 'budget: a large first block that cannot be cut does not stop the other sources from giving way');
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────
