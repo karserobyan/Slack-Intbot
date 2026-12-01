@@ -20,6 +20,7 @@ export const WEB_MAX_SEARCHES = 3;
 
 const MAX_REFS = 10;
 const MAX_QUERY_WORDS = 12;
+const MAX_QUERY_CHARS = 500;
 const QUOTE_MAX = 300;
 const TITLE_MAX = 200;
 const MIN_REDACT_LENGTH = 3;
@@ -42,8 +43,9 @@ function redactNames(text, redact) {
 
 // Emails, URLs, keys, addresses and phone numbers go before the redact strings: a redact string
 // that cut into one of them would leave the rest of it behind, unrecognisable to these patterns.
+// The cap comes first so a huge query never reaches the patterns.
 export function sanitizeWebQuery(query, { redact = [] } = {}) {
-  const text = stripIdentifiers(String(query ?? '').toWellFormed().normalize('NFKC'));
+  const text = stripIdentifiers(cutText(query, MAX_QUERY_CHARS).toWellFormed().normalize('NFKC'));
   return stripLongDigitRuns(redactNames(text, redact))
     .split(/\s+/)
     .filter(Boolean)

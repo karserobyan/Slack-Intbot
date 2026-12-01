@@ -6855,7 +6855,7 @@ console.log('\n🔹 deep research: confluence and jira');
     assert(confluenceRef(dated, 11).date === '2026-09-01', 'confluence: the date comes from lastModified when it is there');
     assert(confluenceRef(dated, 12).date === '2026-08-15', 'confluence: with no lastModified the date comes from content.version.when');
     assert(confluenceRef(dated, 13).date === null, 'confluence: a page with no date has date null');
-    assert(confluenceRef(dated, 14).date === null, 'confluence: a garbage lastModified gives date null');
+    assert(confluenceRef(dated, 14).date === '2026-08-15', 'confluence: a garbage lastModified falls back to content.version.when');
     assert([15, 16, 17, 19].every(id => confluenceRef(dated, id).date === null), 'confluence: numeric, empty, object and impossible dates give date null');
     assert(confluenceRef(dated, 18).date === '2099-01-01', 'confluence: a future date is kept');
     installConfluence([hit(1, { lastModified: '2021-03-01T00:00:00.000Z' }), hit(2, { lastModified: '2099-01-01T00:00:00.000Z' })]);
@@ -7217,7 +7217,7 @@ console.log('\n🔹 deep research: help center');
     const rootUrls = ['https://help.servicetitan.com/', 'https://help.servicetitan.com', 'https://help.servicetitan.com/?q=1', 'https://help.servicetitan.com///', 'https://help.servicetitan.com/.md'];
     install(rootUrls.slice(0, 4).map((url, i) => hit(`root${i}`, { url })));
     const rootHits = await searchKnowledgeBase('qbo setup');
-    assert(fetched().length === 0 && rootHits.refs.length === 4 && rootHits.blocks.every(block => block.split('\n').length === 2), 'help center: a root help-center url is never turned into a request and keeps its ref with its title only');
+    assert(fetched().length === 0 && rootHits === null, 'help center: a root help-center url is not an article: it is dropped, never turned into a request, and a result of only roots is no result');
     install([hit('root4', { url: rootUrls[4] }), hit('ok2')], { [mdOf('ok2')]: article(goodArticle) });
     const rootMd = await searchKnowledgeBase('qbo setup');
     assert(JSON.stringify(fetched()) === JSON.stringify([mdOf('ok2')]) && rootMd.refs.length === 2, 'help center: a url whose path is only .md is never turned into a request and the next ref is still read');
@@ -10186,6 +10186,316 @@ console.log('\n🔹 deep research: card');
     });
   } finally {
     for (const id of storedIds) forgetCard(id);
+  }
+}
+
+console.log('\n🔹 deep research: hardening');
+{
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const envKeys = ['ANTHROPIC_API_KEY', 'SLACK_USER_TOKEN', 'WEB_SEARCH_ENABLED', 'ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN', 'ATLASSIAN_CONFLUENCE_API_TOKEN', 'ATLASSIAN_JIRA_API_TOKEN', 'ATLASSIAN_BASE_URL', 'ATLASSIAN_CLOUD_ID'];
+  const savedEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+  const section = async (label, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      assert(false, `hardening: ${label} ran without throwing (${err?.message})`);
+    }
+  };
+  const timed = async fn => {
+    const start = Date.now();
+    const value = await fn();
+    return [value, Date.now() - start];
+  };
+  const words = text => text.split(/[\s;,]+/).filter(Boolean).join(' ');
+  try {
+    console.warn = () => {};
+    for (const key of envKeys) delete process.env[key];
+    clearAtlassianCloudId();
+
+    await section('help center root urls and linear patterns', async () => {
+      process.env.ANTHROPIC_API_KEY = 'test-key';
+      const helpUrl = slug => `https://help.servicetitan.com/docs/${slug}`;
+      const helpHit = slug => ({ type: 'web_search_result', title: `Title ${slug}`, url: helpUrl(slug) });
+      const rootHit = url => ({ type: 'web_search_result', title: 'ServiceTitan', url });
+      let articleUrls = [];
+      const installHelp = (results, articles = {}) => {
+        articleUrls = [];
+        globalThis.fetch = async (url, opts) => {
+          if (opts?.method === 'POST') return new Response(JSON.stringify({ content: [{ type: 'web_search_tool_result', tool_use_id: 'kb', content: results }] }), { status: 200 });
+          articleUrls.push(String(url));
+          const body = articles[String(url)];
+          return body === undefined ? new Response('not found', { status: 404 }) : new Response(body, { status: 200 });
+        };
+      };
+
+      const letters = [...'abcdefghi'];
+      installHelp([
+        helpHit('a'), rootHit('https://help.servicetitan.com/'), helpHit('b'), rootHit('https://help.servicetitan.com'),
+        helpHit('c'), rootHit('https://help.servicetitan.com//'), helpHit('d'), rootHit('https://help.servicetitan.com/?utm=x'),
+        helpHit('e'), helpHit('f'), helpHit('g'), helpHit('h'), helpHit('i'),
+      ]);
+      const withRoots = await searchKnowledgeBase('qbo setup', { deep: false });
+      assert(withRoots.refs.map(ref => ref.url).join() === letters.slice(0, 8).map(helpUrl).join(), 'hardening help center: a site-root hit is dropped before the cut, so the next article takes its slot and there are still 8 refs');
+      assert(withRoots.blocks.length === 8 && !withRoots.text.includes('ServiceTitan') && !withRoots.refs.some(ref => ref.title === 'ServiceTitan'), 'hardening help center: the root hit reaches neither the blocks nor the prompt text');
+
+      const rootStatus = [];
+      installHelp([rootHit('https://help.servicetitan.com/'), rootHit('https://help.servicetitan.com')]);
+      assert(await searchKnowledgeBase('qbo setup', { onStatus: status => rootStatus.push(status) }) === null && rootStatus.length === 0, 'hardening help center: results that are all site roots count as no results, not a failure');
+
+      const slashUrl = `https://help.servicetitan.com/a${'/'.repeat(100000)}b`;
+      installHelp([{ type: 'web_search_result', title: 'Slashes', url: slashUrl }], { [`${slashUrl}.md`]: '---\nupdated: 2026-10-15T02:27:21Z\n---\n\nslash body' });
+      const [slashed, slashMs] = await timed(() => searchKnowledgeBase('slashes'));
+      assert(slashMs < 1000, `hardening help center: a path with 100,000 inner slashes is turned into a .md address in well under a second (${slashMs} ms)`);
+      assert(articleUrls.join() === `${slashUrl}.md` && slashed.refs[0].date === '2026-10-15' && slashed.blocks[0].includes('slash body'), 'hardening help center: the long-slash path still reads its article and date');
+
+      installHelp([helpHit('t1/'), helpHit('t2.md/'), helpHit('t3///'), helpHit('t4')]);
+      await searchKnowledgeBase('qbo setup');
+      assert(articleUrls.sort().join() === ['t1', 't2', 't3', 't4'].map(slug => `${helpUrl(slug)}.md`).join(), 'hardening help center: trailing slashes and a trailing .md are still stripped before .md is added');
+
+      const articleWith = line => `---\ntitle: T\n${line}\npublished: 2026-01-01T00:00:00Z\n---\n\nbody text`;
+      const dateFor = async line => {
+        installHelp([helpHit('u')], { [`${helpUrl('u')}.md`]: articleWith(line) });
+        return (await searchKnowledgeBase('qbo setup')).refs[0].date;
+      };
+      assert(await dateFor('updated: 2026-10-15T02:27:21Z') === '2026-10-15' && await dateFor('updated:   "2026-10-16"  \t ') === '2026-10-16' && await dateFor("updated:'2026-10-17'") === '2026-10-17' && await dateFor('updated:2026-10-18') === '2026-10-18', 'hardening help center: the updated date is read with or without padding and quotes');
+      assert(await dateFor('x_updated: 2026-10-15') === null && await dateFor('Updated: 2026-10-15') === null && await dateFor('updated:') === null && await dateFor('updated:   ') === null && await dateFor('updated: nonsense') === null, 'hardening help center: an updated key that is not at the start of a line, an empty value and a non-date leave the date null');
+      assert(await dateFor('updated: 2026-10-15\nupdated: 2026-10-16') === '2026-10-15', 'hardening help center: the first updated line wins');
+      const [spaced, spacedMs] = await timed(() => dateFor(`updated: 2026-10-15${' '.repeat(30000)}x`));
+      assert(spacedMs < 1000 && spaced === null, `hardening help center: an updated line with 30,000 inner spaces is read in well under a second (${spacedMs} ms)`);
+      const [padded, paddedMs] = await timed(() => dateFor(`updated: 2026-10-15${' '.repeat(30000)}`));
+      assert(paddedMs < 1000 && padded === '2026-10-15', 'hardening help center: 30,000 trailing spaces after the date are trimmed');
+    });
+
+    await section('scrub separators, Amex and spaced social security numbers', async () => {
+      const bare = text => words(stripLongDigitRuns(stripIdentifiers(text)));
+      assert(words(stripIdentifiers('x bob@acme.example;jane@acme.example y')) === 'x y' && words(stripIdentifiers('x bob@acme.example,jane@acme.example y')) === 'x y' && words(stripIdentifiers('x bob@acme.example; jane@acme.example, ann@acme.example y')) === 'x y', 'hardening scrub: addresses joined by a semicolon or a comma are each removed whole');
+      assert(words(stripIdentifiers('x a@b.co;c@d.co;e@f.co y')) === 'x y' && stripIdentifiers('mail bob@acme.example now') === 'mail   now', 'hardening scrub: three joined addresses go, and a lone address is still replaced by a single space');
+      assert(!/@|acme|bob|jane/.test(sanitizeWebQuery('bob@acme.example;jane@acme.example sync')) && sanitizeWebQuery('bob@acme.example;jane@acme.example sync').endsWith('sync'), 'hardening scrub: the web query keeps no address piece from a joined pair');
+      assert(!/@|acme|bob|jane/.test(scrubCaseText('contact bob@acme.example;jane@acme.example about sync')), 'hardening scrub: case text keeps no address piece from a joined pair');
+
+      assert(stripIdentifiers('card 3782 822463 10005 and 3782-822463-10005 and 378282246310005 ok') === 'card   and   and   ok', 'hardening scrub: an Amex number is removed with spaces, with dashes or as one 15 digit run');
+      assert(bare('card 3782 822463 10005 ok') === 'card ok' && bare('card 3782-822463-10005 ok') === 'card ok' && bare('card 378282246310005 ok') === 'card ok' && bare('card 371449635398431 ok') === 'card ok', 'hardening scrub: nothing of an Amex number is left once the long digit runs are stripped too');
+      assert(sanitizeWebQuery('amex 3782 822463 10005 declined') === 'amex declined' && !/\d/.test(scrubCaseText('amex 3782 822463 10005 declined')), 'hardening scrub: the web query and case text lose a spaced Amex number completely');
+
+      assert(stripIdentifiers('ssn 123 45 6789 ok') === 'ssn   ok' && stripIdentifiers('ssn 123-45-6789 ok') === 'ssn   ok' && bare('ssn 123456789 ok') === 'ssn ok', 'hardening scrub: a social security number is removed spaced, dashed or contiguous');
+      assert(sanitizeWebQuery('ssn 123 45 6789 mismatch') === 'ssn mismatch' && !/\d/.test(scrubCaseText('ssn 123 45 6789 mismatch')), 'hardening scrub: the web query and case text lose a spaced social security number');
+
+      const survivors = [
+        'opened 2026-12-01 and 2024-03-05',
+        'python v10.20.30.40 and 3.12.1',
+        'order 48213 and ref AB-1234 id A7 build 3.4.5',
+        'ref 1234 56 7890 ok',
+        'on 2024 03 05 and 12 25 2026 and 2025 2026',
+        'steps 3782 8224 631 and 371 449 635',
+        'room 12 45 678 and 100 20 300',
+      ];
+      for (const text of survivors) assert(stripIdentifiers(text) === text && stripLongDigitRuns(text) === text, `hardening scrub: "${text}" has no identifier and is left as written`);
+
+      const blobs = ['a;'.repeat(65536), 'a@b;'.repeat(32768), ';'.repeat(131072), ','.repeat(131072), 'a,@'.repeat(43690), 'a@b.c;'.repeat(21845), '3782 '.repeat(26000), '123 45 '.repeat(18725)];
+      for (const blob of blobs) {
+        const start = Date.now();
+        stripLongDigitRuns(stripIdentifiers(blob));
+        const ms = Date.now() - start;
+        assert(ms < 1000, `hardening scrub: a 130,000 character blob that starts "${blob.slice(0, 8)}" is stripped in well under a second (${ms} ms)`);
+      }
+    });
+
+    await section('grounding vocabulary', () => {
+      const nothingWords = evidenceWords({}, null, []);
+      for (const diagnosis of ['Zapier failed.', 'Zapier web channels failed.', 'Zapier public channels open.', 'Zapier empty failed.']) {
+        const claim = { confidence: 'high', diagnosis, steps: [] };
+        assert(applyGrounding(claim, nothingWords) === true && claim.diagnosis === UNGROUNDED_DIAGNOSIS, `hardening grounding: "${diagnosis}" is replaced in a nothing-found run`);
+      }
+      for (const word of ['failed', 'empty', 'status', 'open', 'public', 'channels']) {
+        assert(answerIsGrounded({ diagnosis: `Zapier ${word}.` }, new Set(['zapier'])) === false, `hardening grounding: "${word}" is a claim word, so it counts against coverage instead of being neutral`);
+      }
+      assert(answerIsGrounded({ diagnosis: 'Zapier was searched and checked; nothing found in the results.' }, new Set(['zapier'])) === true && answerIsGrounded({ diagnosis: 'Zapier sources were skipped and could not be searched; the search covers nothing.' }, new Set(['zapier'])) === true, 'hardening grounding: searched, checked, found, nothing, results, sources, skipped, could, not, search and covers stay neutral');
+      const podiumEvidence = evidenceWords({ slack: { text: 'Podium review requests stall when the location token expires', refs: [{ title: 'Podium review requests stall when the location token expires' }], blocks: [] } }, null, []);
+      const podium = { confidence: 'high', diagnosis: 'Podium review requests stall when the location token expires. Confluence, Jira, the help center, the web and past cases had nothing on this.', steps: [] };
+      assert(applyGrounding(podium, podiumEvidence) === false, 'hardening grounding: a grounded answer with a trailing coverage sentence stays grounded');
+      const checked = { confidence: 'high', diagnosis: 'Podium review requests stall when the location token expires. Slack was searched and the web could not be checked.', steps: [] };
+      assert(applyGrounding(checked, podiumEvidence) === false, 'hardening grounding: searched, checked, could and not stay neutral in a trailing coverage sentence');
+    });
+
+    await section('interpreter and resolver prompt examples', () => {
+      const interpreterLines = INTERPRETER_PROMPT.split('\n');
+      const casesRow = interpreterLines.find(line => line.includes('{ "name": "cases"'));
+      assert(casesRow?.includes('"query": "1-3 distinctive keywords"') && !INTERPRETER_PROMPT.includes('2-3 distinctive'), 'hardening interpreter: the output template asks for 1-3 distinctive cases keywords, like the rule');
+      const slowLine = interpreterLines.find(line => line.startsWith('Output: {') && line.includes('"Zapier integration is running slowly"'));
+      const slowQueries = Object.fromEntries(JSON.parse(slowLine.slice('Output: '.length)).search_plan.sources.map(source => [source.name, source.query]));
+      assert(slowQueries.confluence === 'Zapier slow troubleshooting' && !INTERPRETER_PROMPT.includes('latency'), 'hardening interpreter: the Zapier is slow example keeps to the words the user wrote');
+
+      const resolverLines = RESOLVER_PROMPT.split('\n');
+      const casesRule = resolverLines.find(line => line.startsWith('PAST CASES:')) ?? '';
+      assert(casesRule.includes('"N past cases mention <vendor>; M also mention <other vendor>."') && !RESOLVER_PROMPT.includes('26 past cases') && !casesRule.includes('AHS'), 'hardening resolver: the cases count example uses placeholders and names no vendor');
+      assert(RESOLVER_PROMPT.includes("\"Housecall Pro's help page documents a Dispatch.me integration for home-warranty jobs; it does not name AHS; ServiceTitan has not verified this.\"") && !RESOLVER_PROMPT.includes('it does not name AHS. ServiceTitan'), 'hardening resolver: the web-attribution example joins its caveat with a semicolon and keeps both vendors');
+    });
+
+    await section('confluence date and ADF depth', async () => {
+      process.env.ATLASSIAN_EMAIL = 'a@b.c';
+      process.env.ATLASSIAN_API_TOKEN = 't';
+      process.env.ATLASSIAN_BASE_URL = 'https://servicetitan.atlassian.net';
+      const pageHit = (id, lastModified, when) => ({
+        title: `Page ${id}`,
+        content: { id: String(id), ...(when !== undefined && { version: { when } }) },
+        url: `/spaces/IPD/pages/${id}/Page-${id}`,
+        excerpt: `excerpt ${id}`,
+        ...(lastModified !== undefined && { lastModified }),
+      });
+      globalThis.fetch = async () => new Response(JSON.stringify({ results: [
+        pageHit(1, '', '2026-08-15T02:27:21.000+0000'),
+        pageHit(2, 'garbage', '2026-07-01T00:00:00.000Z'),
+        pageHit(3, '2026-09-01T10:00:00.000Z', '2020-01-01T00:00:00.000Z'),
+        pageHit(4, 'garbage', 'also garbage'),
+        pageHit(5, '2026-09-02T10:00:00.000Z', 'garbage'),
+        pageHit(6, 20261201, '2026-06-01T00:00:00.000Z'),
+        pageHit(7, null, '2026-05-01T00:00:00.000Z'),
+        pageHit(8),
+      ] }), { status: 200 });
+      const found = await searchConfluence('zapier workflow', { deep: false });
+      const dateOfPage = id => found.refs.find(ref => ref.url.endsWith(`/pages/${id}/Page-${id}`)).date;
+      assert([1, 2, 6, 7].map(dateOfPage).join() === '2026-08-15,2026-07-01,2026-06-01,2026-05-01', 'hardening confluence: an empty, garbage, numeric or null lastModified falls back to content.version.when');
+      assert(dateOfPage(3) === '2026-09-01' && dateOfPage(5) === '2026-09-02', 'hardening confluence: a valid lastModified still wins over content.version.when');
+      assert(dateOfPage(4) === null && dateOfPage(8) === null, 'hardening confluence: two bad dates, or none, give date null');
+
+      let deepNode = { type: 'text', text: 'bottom' };
+      for (let i = 0; i < 100000; i++) deepNode = { type: 'bulletList', content: [deepNode] };
+      let threw = false;
+      let deepText;
+      try {
+        deepText = adfToText(deepNode);
+      } catch {
+        threw = true;
+      }
+      assert(!threw && deepText === '', 'hardening ADF: a 100,000-deep description returns an empty string instead of throwing');
+      let shallowNode = { type: 'text', text: 'shallow' };
+      for (let i = 0; i < 50; i++) shallowNode = { type: 'bulletList', content: [shallowNode] };
+      assert(adfToText(shallowNode) === 'shallow', 'hardening ADF: a 50-deep description is still read');
+      const wide = { type: 'doc', content: Array.from({ length: 150 }, (_, i) => ({ type: 'paragraph', content: [{ type: 'text', text: `p${i}` }] })) };
+      assert(adfToText(wide).split(' ').length === 150 && adfToText(wide).endsWith('p149'), 'hardening ADF: a wide description is read in full, because a child index is never taken for the depth');
+
+      const issue = (key, description) => ({ key, fields: { summary: `sum ${key}`, status: { name: 'Open' }, updated: '2026-10-01T00:00:00.000+0000', description } });
+      const goodDescription = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'real description' }] }] };
+      globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ issues: [issue('INT-1', deepNode), issue('INT-2', goodDescription)] }) });
+      const jiraStatus = [];
+      const jira = await searchJira('zapier', { onStatus: status => jiraStatus.push(status) });
+      assert(jira !== null && jiraStatus.length === 0 && jira.refs.length === 2, 'hardening ADF: a pathologically nested description does not discard the Jira result');
+      assert(jira.blocks[0].startsWith('[Jira] INT-1') && jira.blocks[0].split('\n').length === 2 && jira.blocks[1].includes('real description'), 'hardening ADF: the nested issue keeps its title and url with no description, and its neighbour keeps its description');
+    });
+
+    await section('same-thread replies are read once', async () => {
+      process.env.SLACK_USER_TOKEN = 'xoxp-test';
+      const stamp = n => ((Date.now() - n * 86_400_000) / 1000).toFixed(6);
+      const permalinkOf = (id, ts) => `https://servicetitan.slack.com/archives/${id}/p${ts.replace('.', '')}`;
+      const slackMatch = (id, ts, extra = {}) => ({ permalink: permalinkOf(id, ts), channel: { id, name: `chan-${id}`, is_private: false }, ts, text: `message ${id} ${ts}`, ...extra });
+      let calls = [];
+      const installSlack = matches => {
+        calls = [];
+        globalThis.fetch = async (url, opts) => {
+          const u = new URL(String(url));
+          calls.push(u);
+          if (u.pathname.endsWith('/search.messages')) return new Response(JSON.stringify({ ok: true, messages: { matches } }), { status: 200 });
+          const id = u.searchParams.get('channel');
+          return new Response(JSON.stringify({ ok: true, messages: [{ text: 'ROOT-NOT-SHOWN', ts: stamp(800) }, { text: `first reply in ${id}`, ts: stamp(3) }, { text: `second reply in ${id}`, ts: stamp(2) }] }), { status: 200 });
+        };
+      };
+      const replyCalls = () => calls.filter(u => u.pathname.endsWith('/conversations.replies'));
+      const count = (text, needle) => text.split(needle).length - 1;
+
+      const rootTs = stamp(800);
+      const replyTs = stamp(10);
+      installSlack([
+        slackMatch('C301', stamp(5)),
+        slackMatch('C302', rootTs),
+        slackMatch('C302', replyTs, { thread_ts: rootTs }),
+      ]);
+      const oneThread = await searchSlackMessages('zapier');
+      const replyBlock = oneThread.blocks.find(block => block.includes(permalinkOf('C302', replyTs)));
+      const rootBlock = oneThread.blocks.find(block => block.includes(permalinkOf('C302', rootTs)));
+      assert(replyCalls().length === 2 && replyCalls().map(u => u.searchParams.get('channel')).sort().join() === 'C301,C302', 'hardening slack: two matches in one thread and one in another make exactly two replies requests');
+      assert(replyCalls().find(u => u.searchParams.get('channel') === 'C302').searchParams.get('ts') === rootTs, 'hardening slack: a root match and a reply that points at it share the thread ts');
+      assert(oneThread.blocks.indexOf(replyBlock) < oneThread.blocks.indexOf(rootBlock) && replyBlock.includes('Replies:') && replyBlock.includes('first reply in C302'), 'hardening slack: the first same-thread match in sorted order carries the replies');
+      assert(!rootBlock.includes('Replies:') && count(oneThread.text, 'first reply in C302') === 1 && count(oneThread.text, 'second reply in C302') === 1, 'hardening slack: the second same-thread block has no Replies section, so the replies are sent once');
+      assert(oneThread.blocks.find(block => block.includes('first reply in C301')).includes('Replies:'), 'hardening slack: a match in another thread still gets its own replies');
+      const newest = toIsoDate(stamp(2));
+      assert(oneThread.refs.find(ref => ref.url === permalinkOf('C302', rootTs)).date === newest && oneThread.refs.find(ref => ref.url === permalinkOf('C302', replyTs)).date === newest, 'hardening slack: the replies still raise the date of both refs in the thread');
+
+      const sharedTs = stamp(40);
+      installSlack([
+        slackMatch('C303', stamp(30), { thread_ts: sharedTs }),
+        slackMatch('C303', stamp(29), { thread_ts: sharedTs }),
+        slackMatch('C304', stamp(28), { thread_ts: sharedTs }),
+        slackMatch('C305', stamp(27)),
+      ]);
+      const sameTs = await searchSlackMessages('zapier');
+      assert(replyCalls().map(u => u.searchParams.get('channel')).sort().join() === 'C303,C304,C305', 'hardening slack: the same thread ts in two channels is two threads, and each thread is read once');
+      assert(sameTs.blocks.filter(block => block.includes('Replies:')).length === 3 && !sameTs.blocks[1].includes('Replies:'), 'hardening slack: only the duplicate block of a thread goes without replies');
+    });
+
+    await section('merge header and budget size', () => {
+      const item = url => ({ ref: { url, title: url }, block: `block of ${url}` });
+      const result = (items, extra = {}) => {
+        const built = { refs: items.map(i => i.ref), blocks: items.map(i => i.block), ...extra };
+        return { ...built, text: buildText(built) };
+      };
+      const emptyHeader = mergeSearchResults(result([item('https://a.test/a')], { header: '' }), result([item('https://a.test/b')], { header: 'H2' }), { cap: 8 });
+      assert(emptyHeader.header === 'H2' && emptyHeader.text.startsWith('H2\n\n'), 'hardening merge: an empty header on the first result falls back to the second result\'s header');
+      const keptHeader = mergeSearchResults(result([item('https://a.test/a')], { header: 'H1' }), result([item('https://a.test/b')], { header: 'H2' }), { cap: 8 });
+      assert(keptHeader.header === 'H1', 'hardening merge: a non-empty first header is kept');
+
+      const source = (name, count, size, extra = {}) => {
+        const built = { refs: [], blocks: [], ...extra };
+        for (let i = 0; i < count; i++) {
+          const url = `https://example.test/${name}/${i}`;
+          const head = `${i + 1}. ${name} ${i} `;
+          const tail = `\n   ${url}`;
+          built.refs.push({ url, title: `${name} ${i}` });
+          built.blocks.push(head + 'x'.repeat(size - head.length - tail.length) + tail);
+        }
+        return built;
+      };
+      const chars = results => Object.values(results).reduce((sum, r) => sum + (r ? buildText(r).length : 0), 0);
+      const noText = { slack: { ...source('slack', 10, 8000), text: null }, confluence: { ...source('confluence', 10, 8000), text: null } };
+      let budgeted;
+      let threw = false;
+      try {
+        budgeted = applyResearchBudget(noText, 150000);
+      } catch {
+        threw = true;
+      }
+      assert(!threw && chars(budgeted) <= 150000 && budgeted.slack.blocks.some((block, i) => block !== noText.slack.blocks[i]), 'hardening budget: a source with text null is sized from its blocks and trimmed');
+      const staleText = { slack: { ...source('slack', 10, 8000), text: 'stale' }, confluence: { ...source('confluence', 10, 8000), text: 'stale' } };
+      const staleBudgeted = applyResearchBudget(staleText, 150000);
+      assert(chars(staleText) > 150000 && chars(staleBudgeted) <= 150000, 'hardening budget: a stale short text does not hide an over-budget source');
+      const exact = { slack: { ...source('slack', 3, 1000), text: 'x'.repeat(10) } };
+      assert(applyResearchBudget(exact, 150000).slack === exact.slack, 'hardening budget: a source that fits is returned untouched');
+      assert.deepEqual(applyResearchBudget({ slack: { text: 'only text' }, kb: { refs: [], blocks: [], text: null } }, 5), { slack: { text: 'only text' }, kb: { refs: [], blocks: [], text: null } }, 'hardening budget: a source without blocks, or with none left, never throws');
+    });
+
+    await section('web query cap', async () => {
+      process.env.ANTHROPIC_API_KEY = 'test-key';
+      const huge = 'a'.repeat(100000);
+      const [capped, cappedMs] = await timed(() => sanitizeWebQuery(huge));
+      assert(capped.length === 500 && cappedMs < 1000, `hardening web: a 100,000 character query is cut to 500 characters before sanitising (${cappedMs} ms)`);
+      assert(sanitizeWebQuery(`${'a'.repeat(499)}😀tail`) === 'a'.repeat(499), 'hardening web: the cut never leaves half an emoji');
+      assert(sanitizeWebQuery('zapier webhook duplicates') === 'zapier webhook duplicates' && sanitizeWebQuery(`${'word '.repeat(99)}`).split(' ').length === 12, 'hardening web: a normal query is unchanged and the 12 word limit still applies');
+      let sentBodies = [];
+      globalThis.fetch = async (url, opts) => {
+        sentBodies.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify({ content: [{ type: 'web_search_tool_result', tool_use_id: 'w', content: [{ type: 'web_search_result', title: 'Page', url: 'https://example.com/p' }] }] }), { status: 200 });
+      };
+      const [found, foundMs] = await timed(() => searchWeb('a@'.repeat(50000)));
+      assert(found !== null && sentBodies.length === 1 && sentBodies[0].messages[0].content.length <= 500 && foundMs < 1000, `hardening web: a 100,000 character query reaches the search at no more than 500 characters (${foundMs} ms)`);
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    clearAtlassianCloudId();
   }
 }
 

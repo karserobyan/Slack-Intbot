@@ -3,7 +3,8 @@
  * scoped to help.servicetitan.com. Returns public, customer-shareable KB URLs.
  *
  * Returns { text, refs, blocks } (blocks[i] is the prompt text for refs[i]), or null on a
- * missing key, a failed search or no results. Refs are sorted fresh first by the tool's page_age.
+ * missing key, a failed search or no results. A hit on the site's home page is not an article and is dropped.
+ * Refs are sorted fresh first by the tool's page_age.
  * Unless `deep` is false, the top few articles are also read from their .md form on
  * help.servicetitan.com: its front matter `updated` date replaces page_age and its text goes into the
  * block. An article that cannot be read leaves its ref with the title only.
@@ -27,6 +28,29 @@ const ARTICLE_MAX = 6000;
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const LEADING_QUOTE = /^(?:[ \t]*>[^\n]*(?:\n|$))+/;
 const BOILERPLATE = /llms\.txt|Documentation Index/;
+const UPDATED_KEY = 'updated:';
+
+// A loop, not /\/+$/: that pattern is quadratic on a long run of slashes that does not end the text.
+function stripEnd(text, chars) {
+  let end = text.length;
+  while (end > 0 && chars.includes(text[end - 1])) end--;
+  return text.slice(0, end);
+}
+
+function trimBlanks(text) {
+  let start = 0;
+  while (start < text.length && (text[start] === ' ' || text[start] === '\t')) start++;
+  return stripEnd(text.slice(start), ' \t');
+}
+
+// The search can return the site's home page, titled just "ServiceTitan"; it is not an article.
+function isSiteRoot(url) {
+  try {
+    return stripEnd(new URL(url).pathname, '/') === '';
+  } catch {
+    return false;
+  }
+}
 
 function markdownUrl(url) {
   let u;
@@ -36,15 +60,20 @@ function markdownUrl(url) {
     return null;
   }
   if (u.protocol !== 'https:' || u.hostname !== KB_DOMAIN || u.port || u.username || u.password) return null;
-  const path = u.pathname.replace(/\/+$/, '').replace(/\.md$/, '').replace(/\/+$/, '');
+  const path = stripEnd(stripEnd(u.pathname, '/').replace(/\.md$/, ''), '/');
   // With no path the address would read https://help.servicetitan.com.md, another host.
   return path ? `${u.origin}${path}.md` : null;
+}
+
+function updatedDate(frontMatter) {
+  const line = frontMatter.split(/[\n\r\u2028\u2029]/).find((l) => l.length > UPDATED_KEY.length && l.startsWith(UPDATED_KEY));
+  return line === undefined ? undefined : trimBlanks(line.slice(UPDATED_KEY.length)).replace(/^["']|["']$/g, '');
 }
 
 function parseArticle(text) {
   const front = FRONT_MATTER.exec(text);
   if (!front) return null;
-  const updated = /^updated:[ \t]*(.+?)[ \t]*$/m.exec(front[1])?.[1].replace(/^["']|["']$/g, '');
+  const updated = updatedDate(front[1]);
   const body = text.slice(front[0].length).trimStart();
   // The article opens with a documentation-index blockquote that would only dilute the text.
   const quote = LEADING_QUOTE.exec(body)?.[0];
@@ -132,7 +161,7 @@ export async function searchKnowledgeBase(query, { signal: externalSignal, deep 
   try {
     const toolResult = (data?.content ?? []).find((b) => b.type === 'web_search_tool_result');
     const results = Array.isArray(toolResult?.content) ? toolResult.content : [];
-    const webResults = results.filter((r) => r?.type === 'web_search_result');
+    const webResults = results.filter((r) => r?.type === 'web_search_result' && !isSiteRoot(r.url));
 
     if (webResults.length === 0) {
       return null;

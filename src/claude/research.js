@@ -28,7 +28,7 @@ export function mergeSearchResults(first, second, { cap }) {
     });
   }
   const kept = sortByBand(pairs).slice(0, cap);
-  const header = first?.header ?? second?.header;
+  const header = first?.header || second?.header;
   const merged = {
     ...(first ?? second),
     refs: kept.map(pair => pair.ref),
@@ -49,14 +49,20 @@ function lastCuttable(entry) {
   return -1;
 }
 
+// A result's text can be stale or missing; the blocks are what the prompt is built from.
+function sizeOf(result) {
+  return Array.isArray(result.blocks) ? buildText(result).length : (result.text?.length ?? 0);
+}
+
 export function applyResearchBudget(searchResults, maxChars = RESEARCH_BUDGET_CHARS) {
   const trimmable = new Map();
   let total = 0;
   for (const [name, result] of Object.entries(searchResults)) {
     if (!result) continue;
-    total += result.text?.length ?? 0;
+    const size = sizeOf(result);
+    total += size;
     if (name !== 'web' && result.blocks?.length) {
-      trimmable.set(name, { result, refs: result.refs, blocks: [...result.blocks], size: result.text.length, text: result.text });
+      trimmable.set(name, { result, refs: result.refs, blocks: [...result.blocks], size, text: result.text });
     }
   }
 

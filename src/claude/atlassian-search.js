@@ -106,13 +106,16 @@ function stripHtml(html) {
     .trim();
 }
 
-export function adfToText(node) {
-  if (!node || typeof node !== 'object') return '';
+// Real descriptions nest a handful of levels; a deeper tree would overflow the stack and discard the whole Jira result.
+const ADF_MAX_DEPTH = 100;
+
+export function adfToText(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > ADF_MAX_DEPTH) return '';
   if (typeof node.text === 'string') return node.text;
   if (node.type === 'hardBreak') return ' ';
   if (!Array.isArray(node.content)) return '';
   const inline = node.type === 'paragraph' || node.type === 'heading';
-  return node.content.map(adfToText).filter(Boolean).join(inline ? '' : ' ');
+  return node.content.map((child) => adfToText(child, depth + 1)).filter(Boolean).join(inline ? '' : ' ');
 }
 
 function descriptionText(description) {
@@ -201,7 +204,7 @@ export async function searchConfluence(query, { signal: externalSignal, deep = t
         title,
         url: pageUrl,
         excerpt: cutText(stripHtml(r.excerpt ?? ''), EXCERPT_MAX),
-        date: toIsoDate(r.lastModified ?? r.content?.version?.when),
+        date: toIsoDate(r.lastModified) ?? toIsoDate(r.content?.version?.when),
       };
     }).filter(page => page.url && confluenceSpaceKey(page.url).toUpperCase() === CONFLUENCE_SPACE_KEY);
     if (!found.length) return { text: null, refs: [] };

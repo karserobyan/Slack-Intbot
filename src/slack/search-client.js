@@ -19,6 +19,7 @@ const REPLY_CAP = 600;
  * prompt text for `refs[i]`; `text` is the blocks joined.
  * `onStatus` hears 'skipped' (no usable token) or 'failed' (the search itself failed).
  * Thread replies are read for the first few refs after the freshness sort unless `deep` is false;
+ * a thread shared by two of them is read once and its replies sit on the first of the two;
  * a thread that cannot be read leaves that item without replies and never loses the search results.
  *
  * @param {string} query
@@ -90,10 +91,14 @@ export async function searchSlackMessages(query, { signal: externalSignal, deep 
     const sorted = sortByBand(entries);
     if (deep) {
       const slots = sorted.slice(0, THREADS_READ);
-      const threads = await Promise.all(slots.map((entry) => readReplies(entry.match, token, externalSignal)));
+      const threadKeys = slots.map((entry) => threadKeyOf(entry.match));
+      // Two matches in one thread read it once; only the first in sorted order shows the replies.
+      const firstOf = threadKeys.map((key, i) => (key === null ? i : threadKeys.indexOf(key)));
+      const reads = await Promise.all(slots.map((entry, i) => (firstOf[i] === i ? readReplies(entry.match, token, externalSignal) : null)));
       slots.forEach((entry, i) => {
-        entry.replies = threads[i];
-        const newest = threads[i].map((reply) => reply.date).filter(Boolean).sort().at(-1);
+        const replies = reads[firstOf[i]];
+        if (firstOf[i] === i) entry.replies = replies;
+        const newest = replies.map((reply) => reply.date).filter(Boolean).sort().at(-1);
         if (newest && (!entry.date || newest > entry.date)) entry.date = newest;
       });
     }
@@ -126,12 +131,26 @@ export async function searchSlackMessages(query, { signal: externalSignal, deep 
   }
 }
 
+function threadOf(match) {
+  const channelId = match.channel.id;
+  const threadTs = match.thread_ts
+    || new URL(match.permalink).searchParams.get('thread_ts')
+    || match.ts;
+  return { channelId, threadTs };
+}
+
+function threadKeyOf(match) {
+  try {
+    const { channelId, threadTs } = threadOf(match);
+    return channelId && threadTs ? `${channelId}/${threadTs}` : null;
+  } catch {
+    return null;
+  }
+}
+
 async function readReplies(match, token, externalSignal) {
   try {
-    const channelId = match.channel.id;
-    const threadTs = match.thread_ts
-      || new URL(match.permalink).searchParams.get('thread_ts')
-      || match.ts;
+    const { channelId, threadTs } = threadOf(match);
     if (!channelId || !threadTs) return [];
 
     const url = new URL(REPLIES_URL);

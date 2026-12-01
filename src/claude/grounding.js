@@ -28,10 +28,11 @@ const BOILERPLATE = new Set([
 
 // Words about searching and sources, never claims: neutral in covers(), so padding a claim with
 // "searched X and found nothing" cannot raise its coverage. They are never evidence either.
+// Words that are also claim words ("failed", "empty", "open", "public", "channels", "status") stay out:
+// "Zapier failed." must not read as coverage.
 const COVERAGE_VOCABULARY = new Set([
   'searched', 'checked', 'search', 'searches', 'found', 'nothing', 'results', 'source', 'sources',
-  'status', 'could', 'not', 'empty', 'failed', 'skipped', 'covers', 'public', 'channels',
-  'documentation', 'open', 'web', 'slack', 'confluence', 'jira', 'help', 'center',
+  'could', 'not', 'skipped', 'covers', 'documentation', 'web', 'slack', 'confluence', 'jira', 'help', 'center',
 ]);
 
 function words(text) {
