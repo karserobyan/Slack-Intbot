@@ -6478,6 +6478,283 @@ console.log('\n🔹 deep research: merge and budget');
   assert(emojiBudgeted.slack.text.isWellFormed() && emojiBudgeted.jira.text.isWellFormed(), 'budget: the rebuilt text of an emoji source is well-formed');
 }
 
+console.log('\n🔹 deep research: slack');
+{
+  const realFetch = globalThis.fetch;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realAbortTimeout = AbortSignal.timeout;
+
+  const timers = [];
+  const cleared = new Set();
+  let shrinkSearchTimer = false;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const handle = realSetTimeout(fn, shrinkSearchTimer && ms === 8000 ? 20 : ms, ...args);
+    timers.push({ handle, ms });
+    return handle;
+  };
+  globalThis.clearTimeout = (handle) => {
+    cleared.add(handle);
+    return realClearTimeout(handle);
+  };
+  const replyLimits = [];
+  let shrinkReplyLimit = false;
+  AbortSignal.timeout = (ms) => {
+    replyLimits.push(ms);
+    return shrinkReplyLimit ? realAbortTimeout.call(AbortSignal, 20) : new AbortController().signal;
+  };
+
+  const daysAgo = n => ((Date.now() - n * 86_400_000) / 1000).toFixed(6);
+  const json = body => new Response(JSON.stringify(body), { status: 200 });
+  const permalinkOf = (id, query = '') => `https://servicetitan.slack.com/archives/${id}/p${id.slice(1)}${query}`;
+  const match = (id, ts, extra = {}) => ({
+    permalink: permalinkOf(id),
+    channel: { id, name: `chan-${id}`, is_private: false },
+    ts,
+    text: `message ${id}`,
+    ...extra,
+  });
+  const defaultReplies = u => ({
+    ok: true,
+    messages: [
+      { text: 'ROOT-NOT-SHOWN', ts: daysAgo(40) },
+      { text: `first reply in ${u.searchParams.get('channel')}`, ts: daysAgo(3) },
+      { text: `second reply in ${u.searchParams.get('channel')}`, ts: daysAgo(2) },
+    ],
+  });
+
+  let calls = [];
+  const repliesCalls = () => calls.filter(c => c.u.pathname.endsWith('/conversations.replies'));
+  const repliesChannels = () => repliesCalls().map(c => c.u.searchParams.get('channel')).sort();
+  const install = (matches, onReplies = defaultReplies) => {
+    calls = [];
+    globalThis.fetch = async (url, opts) => {
+      const u = new URL(String(url));
+      calls.push({ u, opts });
+      if (u.pathname.endsWith('/search.messages')) return json({ ok: true, messages: { matches } });
+      if (u.pathname.endsWith('/conversations.replies')) {
+        const answer = await onReplies(u, opts);
+        return answer instanceof Response ? answer : json(answer);
+      }
+      return new Response('{}', { status: 500 });
+    };
+  };
+  const indexOf = (result, id) => result.refs.findIndex(ref => ref.url === permalinkOf(id));
+  const blockOf = (result, id) => result.blocks[indexOf(result, id)];
+  const aborted = () => new DOMException('aborted', 'AbortError');
+  const statusLog = () => {
+    const log = [];
+    log.onStatus = s => log.push(s);
+    return log;
+  };
+
+  delete process.env.SLACK_USER_TOKEN;
+  const noTokenStatus = statusLog();
+  assert(await searchSlackMessages('zapier', { onStatus: noTokenStatus.onStatus }) === null && noTokenStatus.join() === 'skipped', 'slack: no token reports skipped');
+  process.env.SLACK_USER_TOKEN = 'xoxp-replace-me';
+  const placeholderStatus = statusLog();
+  assert(await searchSlackMessages('zapier', { onStatus: placeholderStatus.onStatus }) === null && placeholderStatus.join() === 'skipped', 'slack: the placeholder token reports skipped');
+  process.env.SLACK_USER_TOKEN = 'xoxp-test';
+
+  // Two old matches come first in the input: the band sort moves the 5 fresh ones ahead and only 4 threads are read.
+  const ts = { A0: daysAgo(800), A1: daysAgo(900), F2: daysAgo(10), F3: daysAgo(20), F4: daysAgo(30), F5: daysAgo(40), F6: daysAgo(50) };
+  const longReply = i => ({ text: `reply ${i + 1} ${'r'.repeat(700)}`, ts: daysAgo(9 - i * 0.5) });
+  const permalink102 = permalinkOf('C102', '?thread_ts=2222222222.000100&cid=C102');
+  const permalink103 = permalinkOf('C103', '?thread_ts=3333333333.000100&cid=C103');
+  const deepStatus = statusLog();
+  install([
+    match('C100', ts.A0, { text: 'old A0' }),
+    match('C101', ts.A1, { text: 'old A1' }),
+    match('C102', ts.F2, { thread_ts: '1111111111.000100', permalink: permalink102, text: 'x'.repeat(2000) }),
+    match('C103', ts.F3, { permalink: permalink103 }),
+    match('C104', ts.F4),
+    match('C105', ts.F5),
+    match('C106', ts.F6),
+  ], (u) => {
+    const id = u.searchParams.get('channel');
+    if (id === 'C102') return { ok: true, messages: [{ text: 'ROOT-NOT-SHOWN', ts: ts.F2 }, ...Array.from({ length: 12 }, (_, i) => longReply(i))] };
+    if (id === 'C103') return { ok: true, messages: [{ text: 'ROOT-NOT-SHOWN', ts: ts.F3 }, { text: 'an older reply', ts: daysAgo(25) }] };
+    if (id === 'C104') return { ok: true, messages: [{ text: 'ROOT-NOT-SHOWN', ts: ts.F4 }] };
+    return { ok: true, messages: [] };
+  });
+  const deep = await searchSlackMessages('zapier', { onStatus: deepStatus.onStatus });
+  const searchCall = calls[0];
+  assert(searchCall.u.searchParams.get('count') === '10' && searchCall.u.searchParams.get('query') === 'zapier', 'slack: the search asks for 10 results');
+  assert(searchCall.opts.headers.Authorization === 'Bearer xoxp-test', 'slack: the search uses the user token');
+  assert(deep.refs.map(r => r.url).join() === [permalink102, permalink103, ...['C104', 'C105', 'C106', 'C100', 'C101'].map(id => permalinkOf(id))].join(), 'slack: refs are sorted fresh first, keeping input order inside a band');
+  assert(deep.blocks.length === deep.refs.length && deep.text === deep.blocks.join('\n\n'), 'slack: one block per ref and text is the blocks joined');
+  assert(deep.refs[2].date === toIsoDate(ts.F4) && deep.refs[3].date === toIsoDate(ts.F5) && deep.refs[5].date === toIsoDate(ts.A0), 'slack: ref.date is the date of the match ts');
+  assert(deepStatus.length === 0, 'slack: a successful search reports no status');
+  assert(repliesChannels().join() === 'C102,C103,C104,C105', 'slack: only the first 4 refs after the band sort get a replies request');
+  const byChannel = id => repliesCalls().find(c => c.u.searchParams.get('channel') === id);
+  assert(repliesCalls().every(c => c.u.origin + c.u.pathname === 'https://slack.com/api/conversations.replies' && c.u.searchParams.get('limit') === '11' && c.opts.headers.Authorization === 'Bearer xoxp-test'), 'slack: replies come from conversations.replies with limit=11 and the user token');
+  assert(byChannel('C102').u.searchParams.get('ts') === '1111111111.000100', 'slack: the thread ts is match.thread_ts first');
+  assert(byChannel('C103').u.searchParams.get('ts') === '3333333333.000100', 'slack: the thread ts falls back to the permalink thread_ts');
+  assert(byChannel('C104').u.searchParams.get('ts') === ts.F4 && byChannel('C105').u.searchParams.get('ts') === ts.F5, 'slack: the thread ts falls back to match.ts');
+  assert(repliesCalls().every(c => c.opts.signal !== searchCall.opts.signal), 'slack: a replies request has a signal of its own');
+
+  const first = deep.blocks[0];
+  const replyLines = first.split('\n').filter(l => l.startsWith('   - '));
+  assert(first.startsWith(`1. [#chan-C102] [${toIsoDate(longReply(9).ts)}] ${'x'.repeat(1500)}\n   Replies:\n   - reply 1 `), 'slack: the block is numbered, channel, date, message cut to 1,500, then Replies');
+  assert(first.endsWith(`\n   ${deep.refs[0].url}`) && !first.includes('x'.repeat(1501)), 'slack: the url is the last line and the message stops at 1,500 characters');
+  assert(replyLines.length === 10 && replyLines.every(l => l.length === 5 + 600), 'slack: at most 10 replies, each cut to 600 characters');
+  assert(first.includes('reply 10 ') && !first.includes('reply 11 ') && !first.includes('ROOT-NOT-SHOWN'), 'slack: the root is skipped and the 11th reply is dropped');
+  assert(deep.refs[0].title.length === 200 && deep.refs[0].title === 'x'.repeat(200), 'slack: the ref title stays 200 characters');
+  assert(deep.refs[0].date === toIsoDate(longReply(9).ts) && deep.refs[0].date !== toIsoDate(ts.F2), 'slack: the newest kept reply raises ref.date');
+  assert(deep.refs[1].date === toIsoDate(ts.F3) && deep.blocks[1].includes('- an older reply'), 'slack: a reply older than the match does not lower ref.date');
+  assert(deep.blocks[2] === `3. [#chan-C104] [${toIsoDate(ts.F4)}] message C104\n   ${permalinkOf('C104')}`, 'slack: a thread with only its root has no Replies lines');
+  assert(deep.blocks[3] === `4. [#chan-C105] [${toIsoDate(ts.F5)}] message C105\n   ${permalinkOf('C105')}`, 'slack: an empty thread has no Replies lines');
+  assert(deep.blocks[4].startsWith('5. [#chan-C106] ') && deep.blocks[6].startsWith('7. [#chan-C101] ') && !deep.blocks[4].includes('Replies:') && !deep.blocks[6].includes('Replies:'), 'slack: refs past the first 4 are numbered in order and have no replies');
+  assert(deep.refs.every(r => r.is_private === false && r.channel.startsWith('#chan-')), 'slack: refs keep the public flag and the channel name');
+
+  install([match('C200', daysAgo(5)), match('C201', daysAgo(6))]);
+  const shallowResult = await searchSlackMessages('zapier', { deep: false });
+  assert(repliesCalls().length === 0 && shallowResult.refs.length === 2 && !shallowResult.text.includes('Replies:'), 'slack: deep:false makes no conversations.replies request');
+  assert(calls[0].u.searchParams.get('count') === '10', 'slack: deep:false still asks for 10 results');
+
+  const modes = {
+    'a missing_scope answer': () => ({ ok: false, error: 'missing_scope' }),
+    'a non-array messages': () => ({ ok: true, messages: 'oops' }),
+    'an object messages': () => ({ ok: true, messages: { 0: { text: 'x' } } }),
+    'a missing messages': () => ({ ok: true }),
+    'a 429': () => new Response(JSON.stringify({ ok: false, error: 'ratelimited' }), { status: 429, headers: { 'retry-after': '3' } }),
+    'a thrown error': () => { throw new Error('network down'); },
+    'an AbortError': () => { throw aborted(); },
+    'an unreadable body': () => new Response('<html>', { status: 200 }),
+  };
+  for (const [name, answer] of Object.entries(modes)) {
+    const log = statusLog();
+    install(
+      [match('C300', daysAgo(5)), match('C301', daysAgo(6)), match('C302', daysAgo(7))],
+      u => (u.searchParams.get('channel') === 'C301' ? answer() : defaultReplies(u)),
+    );
+    const r = await searchSlackMessages('zapier', { onStatus: log.onStatus });
+    assert(r !== null && r.refs.length === 3 && indexOf(r, 'C301') >= 0 && !blockOf(r, 'C301').includes('Replies:'), `slack: ${name} on one thread returns that item without replies`);
+    assert(blockOf(r, 'C300').includes('first reply in C300') && blockOf(r, 'C302').includes('second reply in C302') && log.length === 0, `slack: ${name} on one thread keeps the other threads' replies and reports no failure`);
+  }
+
+  install([match('C310', daysAgo(5)), { ...match('C311', daysAgo(6)), channel: { name: 'chan-C311', is_private: false } }, match('C312', daysAgo(7))]);
+  const noChannelId = await searchSlackMessages('zapier');
+  assert(noChannelId.refs.length === 3 && repliesChannels().join() === 'C310,C312' && !blockOf(noChannelId, 'C311').includes('Replies:'), 'slack: a match with no channel id is returned and gets no replies request');
+  install([match('C320', daysAgo(5)), { ...match('C321', daysAgo(6)), ts: undefined }, match('C322', daysAgo(7))]);
+  const noThreadId = await searchSlackMessages('zapier');
+  assert(noThreadId.refs.length === 3 && repliesChannels().join() === 'C320,C322' && !blockOf(noThreadId, 'C321').includes('Replies:'), 'slack: a match with no thread id is returned and gets no replies request');
+
+  install([
+    match('C400', 'garbage'), match('C401', undefined), match('C402', ''), match('C403', {}),
+    match('C404', '9999999999.000000'), match('C405', 1700000000),
+  ], () => ({ ok: true, messages: [{ text: 'root', ts: 'garbage' }, { text: 'reply with a broken ts', ts: 'nope' }, null, { ts: 'nope' }] }));
+  const dated = await searchSlackMessages('zapier');
+  assert(dated.refs.length === 6, 'slack: malformed, empty and future dates do not crash the search');
+  assert(['C400', 'C401', 'C402', 'C403'].every(id => dated.refs[indexOf(dated, id)].date === null && blockOf(dated, id).includes('[date unknown]')), 'slack: a malformed or empty ts gives date null and a "date unknown" block');
+  assert(dated.refs[indexOf(dated, 'C404')].date === toIsoDate('9999999999.000000') && indexOf(dated, 'C404') === 0, 'slack: a future ts is a valid date and counts as fresh');
+  assert(dated.refs[indexOf(dated, 'C405')].date === '2023-11-14' && indexOf(dated, 'C405') === 5, 'slack: a numeric ts is read as seconds and an old date sorts last');
+  assert(blockOf(dated, 'C400').includes('- reply with a broken ts') && dated.refs[indexOf(dated, 'C400')].date === null, 'slack: a reply with a broken ts is shown and does not date the item');
+  assert(!dated.text.includes('null') && !dated.text.includes('undefined'), 'slack: missing reply fields never print as null or undefined');
+
+  install([
+    match('C500', daysAgo(5), { text: `${'a'.repeat(199)}😀${'b'.repeat(300)}` }),
+    match('C501', daysAgo(6), { text: `${'c'.repeat(1499)}😀${'d'.repeat(100)}` }),
+    match('C502', daysAgo(7)),
+  ], u => (u.searchParams.get('channel') === 'C502'
+    ? { ok: true, messages: [{ text: 'root', ts: daysAgo(8) }, { text: `${'e'.repeat(599)}😀${'f'.repeat(50)}`, ts: daysAgo(1) }] }
+    : { ok: true, messages: [] }));
+  const emoji = await searchSlackMessages('zapier');
+  assert(emoji.refs[0].title === 'a'.repeat(199) && emoji.refs[1].title === 'c'.repeat(200), 'slack: the title cap drops half an emoji');
+  assert(blockOf(emoji, 'C501').includes('c'.repeat(1499)) && !blockOf(emoji, 'C501').includes('c'.repeat(1500)) && !blockOf(emoji, 'C501').includes('dd'), 'slack: the message cap drops half an emoji');
+  assert(blockOf(emoji, 'C502').includes(`- ${'e'.repeat(599)}\n`) && !blockOf(emoji, 'C502').includes('ff'), 'slack: the reply cap drops half an emoji');
+  assert(emoji.text.isWellFormed() && emoji.refs.every(r => r.title.isWellFormed()), 'slack: text and titles stay well-formed');
+
+  install([
+    match('C600', daysAgo(5)),
+    match('C601', daysAgo(5), { channel: { id: 'G601', name: 'private-eng', is_private: true } }),
+    match('C602', daysAgo(5), { channel: { id: 'D602', name: 'someone', is_im: true, is_private: false } }),
+    match('C603', daysAgo(5), { channel: { id: 'G603', name: 'mpdm-a', is_mpim: true, is_private: false } }),
+    match('C604', daysAgo(5), { channel: { id: 'G604', name: 'old-private', is_group: true, is_private: false } }),
+    match('C605', daysAgo(5), { channel: { id: 'C605', name: 'unmarked' } }),
+    match('C606', daysAgo(5)),
+  ]);
+  const locked = await searchSlackMessages('zapier');
+  assert(locked.refs.length === 2 && repliesChannels().join() === 'C600,C606', 'slack: private, DM, group-DM, group and unmarked channels never appear and never get a replies request');
+  assert(!/private-eng|someone|mpdm-a|old-private|unmarked/.test(locked.text), 'slack: locked channels are not in the text');
+
+  let clearedAtReplies = null;
+  install([match('C700', daysAgo(5))], (u) => {
+    const search = timers.filter(t => t.ms === 8000);
+    clearedAtReplies = search.length >= 1 && search.every(t => cleared.has(t.handle));
+    return defaultReplies(u);
+  });
+  timers.length = 0;
+  await searchSlackMessages('zapier');
+  assert(clearedAtReplies === true, 'slack: the 8 s search timer is cleared before any thread is read');
+
+  replyLimits.length = 0;
+  shrinkReplyLimit = true;
+  const slowStatus = statusLog();
+  const slowSignals = [];
+  install(
+    [match('C710', daysAgo(5)), match('C711', daysAgo(6)), match('C712', daysAgo(7))],
+    (u, opts) => {
+      slowSignals.push(opts.signal);
+      if (u.searchParams.get('channel') !== 'C711') return defaultReplies(u);
+      return opts.signal
+        ? new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason)))
+        : Promise.reject(new Error('no signal'));
+    },
+  );
+  const slow = await searchSlackMessages('zapier', { onStatus: slowStatus.onStatus });
+  shrinkReplyLimit = false;
+  assert(replyLimits.length === 3 && replyLimits.every(ms => ms === 4000) && slowSignals.length === 3 && slowSignals.every(s => s instanceof AbortSignal), 'slack: each thread read has its own 4 s limit');
+  assert(slowSignals.some(s => s?.aborted && s.reason?.name === 'TimeoutError'), 'slack: a thread read that outlives its limit is aborted by the timeout');
+  assert(slow !== null && slow.refs.length === 3 && !blockOf(slow, 'C711').includes('Replies:') && blockOf(slow, 'C710').includes('first reply in C710') && slowStatus.length === 0, 'slack: a thread read that times out cannot discard the search results');
+
+  const controller = new AbortController();
+  const replySignals = [];
+  install(
+    [match('C720', daysAgo(5)), match('C721', daysAgo(6)), match('C722', daysAgo(7))],
+    (u, opts) => {
+      replySignals.push(opts.signal);
+      if (u.searchParams.get('channel') === 'C721') {
+        controller.abort();
+        throw aborted();
+      }
+      return defaultReplies(u);
+    },
+  );
+  const abortedLater = await searchSlackMessages('zapier', { signal: controller.signal });
+  assert(replySignals.length === 3 && replySignals.every(s => s.aborted && s !== calls[0].opts.signal), 'slack: a thread read honours the pipeline signal');
+  assert(abortedLater !== null && abortedLater.refs.length === 3 && !blockOf(abortedLater, 'C721').includes('Replies:'), 'slack: a pipeline abort during the thread reads keeps the search results');
+
+  const failedStatus = statusLog();
+  globalThis.fetch = async () => new Response('{}', { status: 500 });
+  assert(await searchSlackMessages('zapier', { onStatus: failedStatus.onStatus }) === null && failedStatus.join() === 'failed', 'slack: an HTTP 500 reports failed');
+  const slackErrStatus = statusLog();
+  globalThis.fetch = async () => json({ ok: false, error: 'invalid_auth' });
+  assert(await searchSlackMessages('zapier', { onStatus: slackErrStatus.onStatus }) === null && slackErrStatus.join() === 'failed', 'slack: ok:false reports failed');
+  const thrownStatus = statusLog();
+  globalThis.fetch = async () => { throw new Error('network down'); };
+  assert(await searchSlackMessages('zapier', { onStatus: thrownStatus.onStatus }) === null && thrownStatus.join() === 'failed', 'slack: a thrown fetch reports failed');
+  const abortStatus = statusLog();
+  const preAborted = new AbortController();
+  preAborted.abort();
+  globalThis.fetch = async (url, opts) => { if (opts.signal.aborted) throw aborted(); return json({ ok: true, messages: { matches: [match('C800', daysAgo(5))] } }); };
+  assert(await searchSlackMessages('zapier', { signal: preAborted.signal, onStatus: abortStatus.onStatus }) === null && abortStatus.join() === 'failed', 'slack: an aborted search reports failed');
+  const timeoutStatus = statusLog();
+  shrinkSearchTimer = true;
+  globalThis.fetch = (url, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason)));
+  assert(await searchSlackMessages('zapier', { onStatus: timeoutStatus.onStatus }) === null && timeoutStatus.join() === 'failed', 'slack: a search timeout reports failed');
+  shrinkSearchTimer = false;
+  const emptyStatus = statusLog();
+  globalThis.fetch = async () => json({ ok: true, messages: { matches: [] } });
+  assert(await searchSlackMessages('zapier', { onStatus: emptyStatus.onStatus }) === null && emptyStatus.length === 0, 'slack: no matches is null without a failed status');
+
+  globalThis.fetch = realFetch;
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+  AbortSignal.timeout = realAbortTimeout;
+  delete process.env.SLACK_USER_TOKEN;
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────
