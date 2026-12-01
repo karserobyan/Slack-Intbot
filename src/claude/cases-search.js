@@ -13,6 +13,7 @@
 
 import { toIsoDate, sortByBand } from './freshness.js';
 import { cutText } from '../utils/text.js';
+import { stripIdentifiers, stripLongDigitRuns } from '../utils/scrub.js';
 
 export const CASES_TIMEOUT_MS = 6000;
 
@@ -35,21 +36,11 @@ const TERM_EDGES = /^["'“”‘’`,;]+|["'“”‘’`,;]+$/g;
 const LIKE_SPECIALS = /[\\%_]/g;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]+-\d{1,6}$/;
 
-// The local part is capped at the 64 characters an address allows: with no cap this pattern is quadratic
-// on a long run of text without spaces, and a pasted blob in a long text field would stall the bot.
-const EMAILS = /[^\s@]{1,64}@[^\s@]+\.[^\s@]+/g;
-const URLS = /\b(?:https?:\/\/|www\.)\S+/gi;
-const KEY_SHAPED = /[\w-]{24,}/g;
-const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
-const IPV4 = new RegExp(`\\b(?:${OCTET}\\.){3}${OCTET}\\b`, 'g');
-const PHONES = /\+\d[\d\s().-]{6,}\d|(?:\(\d{3}\)|\b\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
-const LONG_DIGITS = /\p{Nd}{6,}/gu;
-
 function accountOrigin(value) {
   try {
     const url = new URL(value);
     const onSnowflake = url.hostname.length > HOST_SUFFIX.length && url.hostname.endsWith(HOST_SUFFIX);
-    return url.protocol === 'https:' && !url.username && !url.password && onSnowflake ? url.origin : null;
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port && onSnowflake ? url.origin : null;
   } catch {
     return null;
   }
@@ -71,15 +62,7 @@ export function casesEnabled(env = process.env) {
 export function scrubCaseText(text, max = TEXT_MAX) {
   if (typeof text !== 'string') return '';
   return cutText(
-    text
-      .toWellFormed()
-      .normalize('NFKC')
-      .replace(EMAILS, ' ')
-      .replace(URLS, ' ')
-      .replace(KEY_SHAPED, token => (/\d/.test(token) ? ' ' : token))
-      .replace(IPV4, ' ')
-      .replace(PHONES, ' ')
-      .replace(LONG_DIGITS, ' ')
+    stripLongDigitRuns(stripIdentifiers(text.toWellFormed().normalize('NFKC')))
       .replace(/\s+/g, ' ')
       .trim(),
     max,
@@ -104,7 +87,7 @@ export function buildCasesStatement(query) {
     `SELECT ${SELECT_LIST}`,
     'FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES',
     `WHERE ${['NOT IS_DELETED', ...terms.map(() => TERM_MATCH)].join(' AND ')}`,
-    'ORDER BY CASE_WHEN DESC',
+    'ORDER BY CASE_WHEN DESC NULLS LAST',
     `LIMIT ${MAX_ROWS}`,
   ].join(' ');
   return { statement, bindings };
@@ -118,8 +101,12 @@ function rowsFrom(data) {
   return rows.map(row => Object.fromEntries(columns.map((column, i) => [column.name, row[i] ?? null])));
 }
 
+function caseNumberOf(row) {
+  return cutText(typeof row.CASE_NUMBER === 'string' ? row.CASE_NUMBER.toWellFormed().replace(/\s+/g, ' ').trim() : '', CASE_NUMBER_MAX);
+}
+
 function describeCase(row, date, position) {
-  const caseNumber = cutText(typeof row.CASE_NUMBER === 'string' ? row.CASE_NUMBER.toWellFormed().replace(/\s+/g, ' ').trim() : '', CASE_NUMBER_MAX);
+  const caseNumber = caseNumberOf(row);
   const component = scrubCaseText(row.COMPONENT, LABEL_MAX);
   const subcomponent = scrubCaseText(row.SUBCOMPONENT, LABEL_MAX);
   const status = scrubCaseText(row.STATUS, LABEL_MAX);
@@ -199,12 +186,14 @@ export async function searchCases(query, { signal: externalSignal, onStatus } = 
     clearTimeout(timer);
   }
 
-  const rows = rowsFrom(data);
-  if (!rows) {
+  const resultRows = rowsFrom(data);
+  if (!resultRows) {
     console.warn('[cases-search] reply was not a result set');
     onStatus?.('failed');
     return null;
   }
+  // A case with no number cannot be cited, and a ref with no key is dropped when results are merged.
+  const rows = resultRows.filter(row => caseNumberOf(row) !== '');
   if (!rows.length) return null;
 
   const total = Number(rows[0].TOTAL);

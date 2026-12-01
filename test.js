@@ -7433,10 +7433,10 @@ console.log('\n🔹 deep research: open web');
     assert(sanitizeWebQuery('see https://acme.com/secret-path-123 now', { redact: ['acme'] }) === 'see now', 'open web: a url is removed whole before a redact string can cut into it');
     assert(sanitizeWebQuery('check www.acme.com/orders/9f3 status', { redact: ['acme'] }) === 'check status', 'open web: a www address is removed whole before a redact string can cut into it');
     assert(sanitizeWebQuery('mail bob@www.acme.com now') === 'mail now' && sanitizeWebQuery('open https://a.io/x?u=bob@acme.com&r=https://c.io/z now') === 'open now', 'open web: an email that holds a www address, and a url that holds an email, leave no residue');
-    assert(sanitizeWebQuery('sk_fake_0123456789abcdefghijklmn-1234567890 and acme 5551234567', { redact: ['acme'] }) === 'and', 'open web: a key-shaped token holding a digit run goes whole, with redact and phone steps after it');
+    assert(sanitizeWebQuery('sk_fake_0123456789abcdefghijkl-1234567890 and acme 5551234567', { redact: ['acme'] }) === 'and', 'open web: a key-shaped token holding a digit run goes whole, with redact and phone steps after it');
     assert(sanitizeWebQuery('server 192.168.1.20 and 10.0.0.1 time out') === 'server and time out', 'open web: IPv4 addresses are removed');
     assert(sanitizeWebQuery('python 3.12.1 sdk 999.1.1.1 ok') === 'python 3.12.1 sdk 999.1.1.1 ok', 'open web: a version number, or four numbers that are not octets, are not taken for an IP address');
-    assert(sanitizeWebQuery('token sk_fake_0123456789abcdefghijklmn failed') === 'token failed' && sanitizeWebQuery('id 123e4567-e89b-12d3-a456-426614174000 x') === 'id x', 'open web: key and uuid shaped tokens are removed');
+    assert(sanitizeWebQuery('token sk_fake_0123456789abcdefghijkl failed') === 'token failed' && sanitizeWebQuery('id 123e4567-e89b-12d3-a456-426614174000 x') === 'id x', 'open web: key and uuid shaped tokens are removed');
     assert(sanitizeWebQuery(`k1${'x'.repeat(21)} k1${'x'.repeat(22)}`) === `k1${'x'.repeat(21)}`, 'open web: a token needs 24 characters to count as key-shaped');
     assert(sanitizeWebQuery('integration-with-quickbooks-online-sync-troubleshooting steps') === 'integration-with-quickbooks-online-sync-troubleshooting steps', 'open web: a long token with no digit is kept');
     assert(sanitizeWebQuery('id １２３４５６７ x') === 'id x' && sanitizeWebQuery('id ١٢٣٤٥٦٧ x') === 'id x', 'open web: full-width and Arabic-Indic digit runs of 6 or more are removed');
@@ -7450,6 +7450,15 @@ console.log('\n🔹 deep research: open web');
     assert(sanitizeWebQuery('QuickBooks Online 2025 2026 release') === 'QuickBooks Online 2025 2026 release', 'open web: two years in a row are not taken for a phone number');
     assert(sanitizeWebQuery('a@b.com 5551234567') === '' && sanitizeWebQuery('') === '' && sanitizeWebQuery(undefined) === '', 'open web: a query with nothing left, or none, sanitises to an empty string');
     assert(sanitizeWebQuery(`half ${'😀'.slice(0, 1)} emoji`).isWellFormed(), 'open web: a lone surrogate in the query is replaced so the request stays well formed');
+    const webLongLocal = n => 'john.q.public.'.repeat(Math.ceil(n / 14)).slice(0, n);
+    assert(sanitizeWebQuery(`mail ${webLongLocal(100)}@acme.example now`) === 'mail now' && sanitizeWebQuery(`mail ${webLongLocal(200)}@acme.example now`) === 'mail now' && sanitizeWebQuery(`cc:${webLongLocal(100)}@acme.example`) === '', 'open web: an email with a local part of 100 or 200 characters is removed whole, with no start of it left behind');
+    assert(sanitizeWebQuery('card 4111 1111 1111 1111 and 4111-1111-1111-1111 and 4111111111111111 ok') === 'card and and ok', 'open web: card numbers written with spaces, with dashes or as one run are removed');
+    assert(sanitizeWebQuery('ssn 123-45-6789 ok') === 'ssn ok', 'open web: a social security number is removed');
+    assert(sanitizeWebQuery('released 2024-03-05 and 2025-11-30 sync') === 'released 2024-03-05 and 2025-11-30 sync', 'open web: ISO dates are not taken for a card or social security number');
+    assert(sanitizeWebQuery('Store 1234567 sync', { redact: ['Store 1234567'] }) === 'sync', 'open web: a redact string that holds a long digit run is removed before the digit runs are, so none of it is left behind');
+    const webBlobStart = Date.now();
+    [`${'a'.repeat(131072)}`, `${'a'.repeat(131072)}@x.co`, 'a@b'.repeat(43690), '@'.repeat(131072)].forEach(blob => sanitizeWebQuery(blob));
+    assert(Date.now() - webBlobStart < 1500, 'open web: 131,072 character queries with no spaces are sanitised in well under a second each');
 
     install([searchUse, toolResult([hit('a')]), said('Found it.')]);
     await searchWeb('AHS a@b.com +1 (555) 123-4567 https://x.io 1234567 Dispatch.me tenant-9');
@@ -7711,7 +7720,7 @@ console.log('\n🔹 deep research: past cases');
         STATUS: 'Closed',
         CASE_WHEN: FRESH,
         SUBJECT: 'Zap stops after trigger for bob@acme.example',
-        ISSUE_INFORMATION_C: 'Caller 555-123-4567 says the Zap stops. See https://help.example.com/zap and account 12345678. Key sk_fake_0123456789abcdefghijklmn was pasted.',
+        ISSUE_INFORMATION_C: 'Caller 555-123-4567 says the Zap stops. See https://help.example.com/zap and account 12345678. Key sk_fake_0123456789abcdefghijkl was pasted.',
         RESOLUTION_C: 'Reconnected the app and re-ran the Zap from 192.168.1.20 ok.',
         JIRA_BUG_KEY: 'INT-4821',
         TOTAL: '3',
@@ -7756,6 +7765,8 @@ console.log('\n🔹 deep research: past cases');
       'not a url',
     ];
     assert(unsafeUrls.every(url => casesEnabled({ ...configured, SNOWFLAKE_ACCOUNT_URL: url }) === false), 'past cases: an address that is not https, has credentials or is not on snowflakecomputing.com turns the source off');
+    assert(['https://test-acct.snowflakecomputing.com:8443', 'https://test-acct.snowflakecomputing.com:444', 'https://test-acct.snowflakecomputing.com:80', 'https://test-acct.snowflakecomputing.com:1/'].every(url => casesEnabled({ ...configured, SNOWFLAKE_ACCOUNT_URL: url }) === false), 'past cases: an account address with a port is rejected');
+    assert(casesEnabled({ ...configured, SNOWFLAKE_ACCOUNT_URL: 'https://test-acct.snowflakecomputing.com:443' }) === true, 'past cases: the default https port is the same as no port and is accepted');
     setEnv({});
     assert(casesEnabled() === false, 'past cases: the check reads process.env by default, off with nothing set');
     setEnv(configured);
@@ -7767,7 +7778,8 @@ console.log('\n🔹 deep research: past cases');
     const valuesOf = bindings => Object.values(bindings).map(binding => binding.value);
 
     const one = buildCasesStatement('zapier');
-    assert(one.statement === `SELECT ${SELECT_LIST} FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES WHERE NOT IS_DELETED AND ${MATCH} ORDER BY CASE_WHEN DESC LIMIT 20`, 'past cases: the statement is the ten columns from the support-case view, not deleted, one match group per term, newest first, limit 20');
+    assert(one.statement === `SELECT ${SELECT_LIST} FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES WHERE NOT IS_DELETED AND ${MATCH} ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20`, 'past cases: the statement is the ten columns from the support-case view, not deleted, one match group per term, newest first with undated cases last, limit 20');
+    assert(one.statement.endsWith(' ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20') && buildCasesStatement('alpha bravo').statement.endsWith(' ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20'), 'past cases: undated cases sort last, because Snowflake sorts NULL first on DESC');
     assert(String.raw`ESCAPE '\\'`.length === 11 && one.statement.split(String.raw`ESCAPE '\\'`).length === 5, 'past cases: every ILIKE names a backslash as its escape character, doubled in the SQL text because a SQL string literal reads one backslash from two');
 
     const built = buildCasesStatement('AHS Dispatch.me integration');
@@ -7803,7 +7815,7 @@ console.log('\n🔹 deep research: past cases');
     assert(scrubCaseText('error 12345 id 123456 x') === 'error 12345 id x' && scrubCaseText('release 2025 2026 notes') === 'release 2025 2026 notes', 'past cases scrub: 5 digits and two years in a row stay, a run of 6 goes');
     assert(scrubCaseText('call 555-123-4567 or (555) 123 4567 or +44 20 7946 0958 now') === 'call or or now', 'past cases scrub: dashed, bracketed and international phone numbers are removed');
     assert(scrubCaseText('mail bob.smith+tag@mail.acme.co.uk now') === 'mail now' && scrubCaseText('open https://a.io/x?u=bob@acme.com&r=https://c.io/z now') === 'open now' && scrubCaseText('see www.acme.com/orders/9f3 and http://a.io/p?q=1 ok') === 'see and ok', 'past cases scrub: emails, urls that hold an email and www addresses leave no residue');
-    assert(scrubCaseText('token sk_fake_0123456789abcdefghijklmn failed') === 'token failed' && scrubCaseText('id 123e4567-e89b-12d3-a456-426614174000 x') === 'id x', 'past cases scrub: key and uuid shaped tokens are removed');
+    assert(scrubCaseText('token sk_fake_0123456789abcdefghijkl failed') === 'token failed' && scrubCaseText('id 123e4567-e89b-12d3-a456-426614174000 x') === 'id x', 'past cases scrub: key and uuid shaped tokens are removed');
     assert(scrubCaseText(`k1${'x'.repeat(21)} k1${'x'.repeat(22)}`) === `k1${'x'.repeat(21)}` && scrubCaseText('integration-with-quickbooks-online-sync-troubleshooting steps') === 'integration-with-quickbooks-online-sync-troubleshooting steps', 'past cases scrub: a token needs 24 characters and a digit to count as key-shaped');
     assert(scrubCaseText('server 192.168.1.20 and 10.0.0.1 time out') === 'server and time out' && scrubCaseText('python 3.12.1 sdk 999.1.1.1 ok') === 'python 3.12.1 sdk 999.1.1.1 ok', 'past cases scrub: IPv4 addresses are removed and version numbers are not');
     assert(scrubCaseText(`${'a'.repeat(599)}😀b`) === 'a'.repeat(599) && scrubCaseText(`${'a'.repeat(598)}😀b`) === `${'a'.repeat(598)}😀`, 'past cases scrub: a cut never ends inside an emoji');
@@ -7813,6 +7825,14 @@ console.log('\n🔹 deep research: past cases');
     const blobStart = Date.now();
     blobs.forEach(blob => scrubCaseText(blob));
     assert(Date.now() - blobStart < 1500, 'past cases scrub: ten 130,000 character blobs with no spaces, or all spaces, are scrubbed in well under a second each');
+    const longLocal = n => 'john.q.public.'.repeat(Math.ceil(n / 14)).slice(0, n);
+    assert(scrubCaseText(`mail ${longLocal(100)}@acme.example now`) === 'mail now' && scrubCaseText(`mail ${longLocal(200)}@acme.example now`) === 'mail now' && scrubCaseText(`cc:${longLocal(100)}@acme.example`) === '', 'past cases scrub: an email with a local part of 100 or 200 characters is removed whole, with no start of it left behind');
+    assert(scrubCaseText('card 4111 1111 1111 1111 ssn 123-45-6789 ok') === 'card ssn ok', 'past cases scrub: a card number written with spaces and a social security number are removed');
+    assert(scrubCaseText('a 4111-1111-1111-1111 b 4111111111111111 c 4111 1111-1111 1111 d') === 'a b c d', 'past cases scrub: card numbers written with dashes, as one run or with mixed separators are removed');
+    assert(scrubCaseText('opened 2024-03-05, closed 2025-11-30, build 20251130') === 'opened 2024-03-05, closed 2025-11-30, build', 'past cases scrub: ISO dates are not taken for a card or social security number');
+    const moreBlobStart = Date.now();
+    [`${'a'.repeat(131072)}@x.co`, '@'.repeat(131072), 'a@b'.repeat(43690), `${'x'.repeat(131072)}@`, '4111 '.repeat(26000)].forEach(blob => scrubCaseText(blob));
+    assert(Date.now() - moreBlobStart < 1500, 'past cases scrub: 130,000 character blobs shaped like addresses and card numbers are scrubbed in well under a second each');
 
     const loggedBefore = warnings.length;
     setEnv(configured);
@@ -7853,7 +7873,7 @@ console.log('\n🔹 deep research: past cases');
     assert(found.blocks[1] === `2. Case 07654321 [${daysAgo(400)}] API v2 — Open\n   Subject: Webhook retries`, 'past cases: a field that is empty, null or scrubs to nothing, and a missing Jira key, add no line; a missing subcomponent leaves no dangling separator');
     assert(found.refs[1].title === 'Case 07654321 · API v2' && found.refs[1].jiraKey === null, 'past cases: a ref with no subcomponent has a title with no separator and a null Jira key');
     assert(found.total === 57 && found.header === 'Matches: 57 past cases in total; the newest 2 are shown.' && found.text === [found.header, ...found.blocks].join('\n\n'), 'past cases: total is the first row TOTAL, the header names the total and the number shown, and text is the header then the blocks');
-    assert(!/@|https?:|555|12345678|sk_live|192\.168|bob/.test(found.text), 'past cases: nothing the scrub removes reaches the result text');
+    assert(!/@|https?:|555|12345678|sk_fake|192\.168|bob/.test(found.text), 'past cases: nothing the scrub removes reaches the result text');
     assert(warnings.length === loggedBefore, 'past cases: a good search logs nothing');
 
     setEnv({ ...configured, SNOWFLAKE_ACCOUNT_URL: ' https://test-acct.snowflakecomputing.com/ ' });
@@ -7885,6 +7905,13 @@ console.log('\n🔹 deep research: past cases');
     }
     install(resultSet([caseRow({ TOTAL: '1200' })]));
     assert((await searchCases('zapier')).total === 1200, 'past cases: TOTAL arrives as a string and is read as a number');
+
+    install(resultSet([caseRow({ CASE_NUMBER: null, TOTAL: '57' }), caseRow({ CASE_NUMBER: '', TOTAL: '57' }), caseRow({ CASE_NUMBER: '  \n ', TOTAL: '57' }), caseRow({ CASE_NUMBER: '01234567', TOTAL: '57' }), caseRow({ CASE_NUMBER: '07654321', TOTAL: '57' })]));
+    const numbered = await searchCases('zapier');
+    assert(numbered.refs.map(ref => ref.caseNumber).join() === '01234567,07654321' && numbered.refs.every(ref => refKey(ref) !== '') && numbered.blocks[0].startsWith('1. Case 01234567 ') && numbered.blocks[1].startsWith('2. Case 07654321 ') && numbered.header === 'Matches: 57 past cases in total; the newest 2 are shown.', 'past cases: a row with a null, empty or blank case number is dropped, so every ref has a key, the numbering has no gap and the header counts what is shown');
+    install(resultSet([caseRow({ CASE_NUMBER: null, TOTAL: '9' }), caseRow({ CASE_NUMBER: ' ', TOTAL: '9' })]));
+    const unnumbered = statusLog();
+    assert(await searchCases('zapier', { onStatus: unnumbered.onStatus }) === null && unnumbered.length === 0, 'past cases: when every row lacks a case number the result is null with no status');
 
     install(resultSet([caseRow({ SUBJECT: 'bob@acme.example', ISSUE_INFORMATION_C: null, RESOLUTION_C: 'https://help.example.com/x 5551234567', JIRA_BUG_KEY: null })]));
     const bare = await searchCases('zapier');
@@ -8023,6 +8050,29 @@ console.log('\n🔹 deep research: past cases');
       else process.env[name] = savedEnv[name];
     }
   }
+}
+
+import { stripIdentifiers, stripLongDigitRuns } from './src/utils/scrub.js';
+
+console.log('\n🔹 deep research: shared scrub');
+{
+  const longLocal = n => 'john.q.public.'.repeat(Math.ceil(n / 14)).slice(0, n);
+  assert(stripIdentifiers('a bob@acme.com b') === 'a   b' && stripIdentifiers('bob@acme.com') === ' ', 'shared scrub: each removed piece is replaced by a single space and the rest is left as written');
+  assert(stripIdentifiers(`mail ${longLocal(100)}@acme.example now`) === 'mail   now' && stripIdentifiers(`mail ${longLocal(200)}@acme.example now`) === 'mail   now' && stripIdentifiers(`mail ${longLocal(65)}@acme.example now`) === 'mail   now', 'shared scrub: an email is removed whole whatever the length of its local part');
+  assert(stripIdentifiers('mail bob.smith+tag@mail.acme.co.uk now') === 'mail   now' && stripIdentifiers('open https://a.io/x?u=bob@acme.com&r=https://c.io/z now') === 'open   now' && stripIdentifiers('x a@b y') === 'x a@b y', 'shared scrub: an address with a plus tag, an address inside a url and an at sign with no dotted domain after it');
+  assert(stripIdentifiers('see https://x.io/a and www.acme.com/b and HTTP://Y.IO ok') === 'see   and   and   ok', 'shared scrub: https, http and www addresses are removed whatever their case');
+  assert(stripIdentifiers('token sk_fake_0123456789abcdefghijkl failed') === 'token   failed' && stripIdentifiers('id 123e4567-e89b-12d3-a456-426614174000 x') === 'id   x', 'shared scrub: key and uuid shaped tokens holding a digit are removed');
+  assert(stripIdentifiers(`k1${'x'.repeat(21)} k1${'x'.repeat(22)}`) === `k1${'x'.repeat(21)}  ` && stripIdentifiers('integration-with-quickbooks-online-sync-troubleshooting steps') === 'integration-with-quickbooks-online-sync-troubleshooting steps', 'shared scrub: a token needs 24 characters and a digit to count as key-shaped');
+  assert(stripIdentifiers('server 192.168.1.20 and 10.0.0.1 down') === 'server   and   down' && stripIdentifiers('python 3.12.1 sdk 999.1.1.1 ok') === 'python 3.12.1 sdk 999.1.1.1 ok', 'shared scrub: IPv4 addresses are removed and version numbers are not');
+  assert(stripIdentifiers('card 4111 1111 1111 1111 and 4111-1111-1111-1111 and 4111111111111111 ok') === 'card   and   and   ok', 'shared scrub: a card number is removed with spaces, with dashes or as one run');
+  assert(stripIdentifiers('ssn 123-45-6789 ok') === 'ssn   ok' && stripIdentifiers('ref 1234-56-7890 ok') === 'ref 1234-56-7890 ok', 'shared scrub: a social security number is removed, a different grouping is not');
+  assert(stripIdentifiers('opened 2024-03-05, closed 2025-11-30 and 2025 2026') === 'opened 2024-03-05, closed 2025-11-30 and 2025 2026', 'shared scrub: ISO dates and years in a row are not taken for a card or social security number');
+  assert(stripIdentifiers('call 555-123-4567 or (555) 123 4567 or +44 20 7946 0958 now') === 'call   or   or   now', 'shared scrub: dashed, bracketed and international phone numbers are removed');
+  assert(stripIdentifiers('id 1234567 x') === 'id 1234567 x', 'shared scrub: a plain digit run is left to stripLongDigitRuns');
+  assert(stripLongDigitRuns('id 1234567 x 12345 y 123456') === 'id   x 12345 y  ' && stripLongDigitRuns('id １２３４５６７ x ١٢٣٤٥٦٧') === 'id   x  ' && stripLongDigitRuns('no digits') === 'no digits', 'shared scrub: runs of 6 or more digits in any script are replaced by a space, shorter runs stay');
+  const blobStart = Date.now();
+  ['a'.repeat(131072), `${'a'.repeat(131072)}@x.co`, '@'.repeat(131072), 'a@b'.repeat(43690), '4111 '.repeat(26000), ' '.repeat(131072)].forEach(blob => stripLongDigitRuns(stripIdentifiers(blob)));
+  assert(Date.now() - blobStart < 1500, 'shared scrub: 130,000 character blobs are stripped in well under a second each');
 }
 
 await rm(testDataDir, { recursive: true, force: true });

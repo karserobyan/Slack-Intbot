@@ -13,6 +13,7 @@
 import { messagesUrl, HAIKU_MODEL } from './anthropic-config.js';
 import { toIsoDate } from './freshness.js';
 import { cutText } from '../utils/text.js';
+import { stripIdentifiers, stripLongDigitRuns } from '../utils/scrub.js';
 
 export const WEB_TIMEOUT_MS = 20000;
 export const WEB_MAX_SEARCHES = 3;
@@ -24,14 +25,6 @@ const TITLE_MAX = 200;
 const MIN_REDACT_LENGTH = 3;
 const FINDINGS_HEADER = 'Findings written by a search assistant from these pages; they may be wrong:';
 const SYSTEM_PROMPT = 'Always use the web_search tool before answering. Write short, factual findings, each attributed to the page it came from. Use sources from the last 12 months. Give a page\'s publication date when the page states one. Do not speculate.';
-
-const EMAILS = /[^\s@]+@[^\s@]+\.[^\s@]+/g;
-const URLS = /\b(?:https?:\/\/|www\.)\S+/gi;
-const KEY_SHAPED = /[\w-]{24,}/g;
-const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
-const IPV4 = new RegExp(`\\b(?:${OCTET}\\.){3}${OCTET}\\b`, 'g');
-const PHONES = /\+\d[\d\s().-]{6,}\d|(?:\(\d{3}\)|\b\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
-const LONG_DIGITS = /\p{Nd}{6,}/gu;
 
 export function webSearchEnabled(env = process.env) {
   return String(env.WEB_SEARCH_ENABLED ?? '').trim().toLowerCase() !== 'false';
@@ -50,16 +43,8 @@ function redactNames(text, redact) {
 // Emails, URLs, keys, addresses and phone numbers go before the redact strings: a redact string
 // that cut into one of them would leave the rest of it behind, unrecognisable to these patterns.
 export function sanitizeWebQuery(query, { redact = [] } = {}) {
-  const text = String(query ?? '')
-    .toWellFormed()
-    .normalize('NFKC')
-    .replace(EMAILS, ' ')
-    .replace(URLS, ' ')
-    .replace(KEY_SHAPED, token => (/\d/.test(token) ? ' ' : token))
-    .replace(IPV4, ' ')
-    .replace(PHONES, ' ');
-  return redactNames(text, redact)
-    .replace(LONG_DIGITS, ' ')
+  const text = stripIdentifiers(String(query ?? '').toWellFormed().normalize('NFKC'));
+  return stripLongDigitRuns(redactNames(text, redact))
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, MAX_QUERY_WORDS)
