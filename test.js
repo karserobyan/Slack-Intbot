@@ -5932,8 +5932,39 @@ assert(lateLinkStep.length <= 140 && lateLinkStep.endsWith('…'), 'oneLineStep 
 assert(!/<[^>]*$/.test(lateLinkStep), 'oneLineStep does not leave an unclosed < when the cut lands inside a link');
 assert(lateLinkStep === `${'word '.repeat(21).trim()}…`, 'oneLineStep cuts before the dangling link and trims trailing space');
 assert(
-  pickGuide({ diagnosis: 'Read B for details.', kb_refs: [{ title: '', url: 'https://help.servicetitan.com/a' }, { title: 'B', url: 'https://help.servicetitan.com/b' }] })?.title === 'B',
+  pickGuide({ diagnosis: 'Read Setup B for details.', kb_refs: [{ title: '', url: 'https://help.servicetitan.com/a' }, { title: 'Setup B', url: 'https://help.servicetitan.com/b' }] })?.title === 'Setup B',
   'pickGuide skips a ref with an empty title',
+);
+const dispatchDiagnosis =
+  'The AHS-to-Dispatch.me connection is built between those two third parties, and ServiceTitan has no insight into how third parties integrate with each other or what that integration can do. A tenant already runs a workflow where an AHS alert comes in, is acknowledged, and is then scheduled in Dispatch.Me. That flow is job intake and scheduling/dispatch rather than call handling, so it sits outside CCP. According to the threads in #ask-integrations and #max-nl-level-99-plumbing_pod, ServiceTitan can\'t confirm AHS or Dispatch.me functionality from our side.';
+const dispatchKb = [
+  { title: 'Use alerts', url: 'https://help.servicetitan.com/docs/use-alerts' },
+  { title: 'Servicetitan', url: 'https://help.servicetitan.com/docs/customer-notifications.md' },
+  { title: 'Review alerts with Dispatch Pro Auto Mode', url: 'https://help.servicetitan.com/docs/review-alerts-dispatch-pro-auto-mode' },
+];
+assert(
+  pickGuide({ diagnosis: dispatchDiagnosis, kb_refs: dispatchKb }) === null,
+  'pickGuide does not pick a help-center hit titled "Servicetitan" just because the product name is in the answer',
+);
+assert(
+  pickGuide({ diagnosis: 'ServiceTitan cannot confirm this.', kb_refs: [{ title: 'ServiceTitan', url: 'https://help.servicetitan.com/docs/x' }] }) === null,
+  'pickGuide treats a single-word title as too generic to be the guide the answer means',
+);
+assert(
+  pickGuide({ diagnosis: 'Reread the Setup guides later.', kb_refs: [{ title: 'Setup guide', url: 'https://help.servicetitan.com/docs/setup-guide' }] }) === null,
+  'pickGuide needs the whole title, not a prefix of a longer word',
+);
+assert(
+  pickGuide({ diagnosis: 'Open the Review  alerts with Dispatch Pro Auto Mode article.', kb_refs: dispatchKb })?.url === 'https://help.servicetitan.com/docs/review-alerts-dispatch-pro-auto-mode',
+  'pickGuide still matches a multi-word title when the answer spaces it differently',
+);
+const dispatchCard = buildResponseBlocks(
+  { issue_title: 'AHS alerts to Dispatch.me', confidence: 'medium', _intent: 'integration-setup', diagnosis: dispatchDiagnosis, kb_refs: dispatchKb, steps: [], atlassian_refs: [], slack_refs: [] },
+  { isDm: true },
+);
+assert(
+  !dispatchCard.some((b) => b.type === 'section' && b.text.text.startsWith('*Start here*')),
+  'a guide card does not show Start here when the only title in the answer is a generic one',
 );
 assert(oneLineStep({}) === '', 'oneLineStep returns an empty string for a missing detail');
 assert(oneLineStep(undefined) === '', 'oneLineStep returns an empty string for an undefined step');
