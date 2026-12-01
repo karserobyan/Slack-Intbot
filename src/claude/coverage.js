@@ -32,7 +32,7 @@ export function describeCoverage(status, searchResults) {
 
 const listOf = value => (Array.isArray(value) ? value : []);
 
-// Runs before mergeFoundRefs, so web-only and cases-only judge what the Resolver cited, not everything found.
+// Runs before mergeFoundRefs, so "no internal evidence" judges what the Resolver cited, not everything found.
 export function applyEvidenceCaps(answer) {
   if (answer.confidence !== 'high') return answer;
   const internal = listOf(answer.slack_refs).length + listOf(answer.atlassian_refs).length + listOf(answer.kb_refs).length;
@@ -40,9 +40,8 @@ export function applyEvidenceCaps(answer) {
   const cases = listOf(answer.case_refs).length;
   const stale = Boolean(answer._freshness) && answer._freshness.level !== 'ok';
   const failed = listOf(answer._coverage).some(row => row?.status === 'failed');
-  const webOnly = web > 0 && internal + cases === 0;
-  const casesOnly = cases > 0 && internal + web === 0;
-  if (stale || failed || webOnly || casesOnly) answer.confidence = 'medium';
+  const externalOnly = internal === 0 && web + cases > 0;
+  if (stale || failed || externalOnly) answer.confidence = 'medium';
   return answer;
 }
 

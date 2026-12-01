@@ -1,5 +1,3 @@
-import { SOURCE_LABELS, SOURCE_SCOPES } from './coverage.js';
-
 export const UNGROUNDED_DIAGNOSIS = 'Root cause unclear — no direct match found. Escalate for investigation.';
 export const UNGROUNDED_STEP = "I searched but couldn't find specific information about this integration or issue. Hand it to the channel that owns this kind of issue.";
 
@@ -28,12 +26,20 @@ const BOILERPLATE = new Set([
   'slack', 'ticket', 'issue', 'help', 'center',
 ]);
 
+// Words about searching and sources, never claims: neutral in covers(), so padding a claim with
+// "searched X and found nothing" cannot raise its coverage. They are never evidence either.
+const COVERAGE_VOCABULARY = new Set([
+  'searched', 'checked', 'search', 'searches', 'found', 'nothing', 'results', 'source', 'sources',
+  'status', 'could', 'not', 'empty', 'failed', 'skipped', 'covers', 'public', 'channels',
+  'documentation', 'open', 'web', 'slack', 'confluence', 'jira', 'help', 'center',
+]);
+
 function words(text) {
   return String(text ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
 }
 
 function contentWords(text) {
-  return words(text).filter((word) => word.length >= 3 && !STOP.has(word) && !BOILERPLATE.has(word));
+  return words(text).filter((word) => word.length >= 3 && !STOP.has(word) && !BOILERPLATE.has(word) && !COVERAGE_VOCABULARY.has(word));
 }
 
 function covers(text, evidence) {
@@ -52,30 +58,19 @@ function hedges(text) {
 
 const EVIDENCE_SOURCES = ['kb', 'confluence', 'jira', 'slack', 'web', 'cases'];
 
-// Lets a "searched X, Y and Z and found nothing" diagnosis survive: it is a statement about coverage, not a claim.
-const COVERAGE_VOCABULARY = [
-  ...Object.values(SOURCE_LABELS),
-  ...Object.values(SOURCE_SCOPES),
-  'searched checked found nothing results source sources status could not empty failed skipped covers search cases past support web public channels documentation',
-].join(' ');
-
-export function evidenceWords(searchResults, teamKnowledge, threadHistory = [], extra = {}) {
-  const chunks = [COMMON_KNOWLEDGE, COVERAGE_VOCABULARY];
+export function evidenceWords(searchResults, teamKnowledge, threadHistory = []) {
+  const chunks = [COMMON_KNOWLEDGE];
   if (teamKnowledge) chunks.push(teamKnowledge);
   for (const turn of threadHistory ?? []) chunks.push(turn?.content);
-  let foundAny = false;
   for (const key of EVIDENCE_SOURCES) {
     const block = searchResults?.[key];
     if (!block) continue;
     chunks.push(block.text, block.header);
     for (const ref of block.refs ?? []) {
       if (!ref) continue;
-      foundAny = true;
       chunks.push(ref.title, ref.excerpt, ref.snippet, ref.component, ref.subcomponent, ref.status);
     }
   }
-  // Only when nothing was found: a nothing-found answer restates the question, and there is no evidence to weaken.
-  if (!foundAny) chunks.push(extra?.question);
   return new Set(words(chunks.filter(Boolean).join('\n')));
 }
 

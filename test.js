@@ -9206,7 +9206,7 @@ console.log('\n🔹 deep research: pipeline assembly');
       const expected = {
         ok: { ok: 'ok', empty: 'ok', failed: 'ok', skipped: 'ok' },
         empty: { ok: 'ok', empty: 'empty', failed: 'failed', skipped: 'empty' },
-        failed: { ok: 'ok', empty: 'empty', failed: 'failed', skipped: 'failed' },
+        failed: { ok: 'ok', empty: 'failed', failed: 'failed', skipped: 'failed' },
         skipped: { ok: 'ok', empty: 'empty', failed: 'failed', skipped: 'skipped' },
       };
       for (const first of STATES) {
@@ -9362,7 +9362,9 @@ console.log('\n🔹 deep research: pipeline assembly');
       assert(applyEvidenceCaps(base({ slack_refs: [], web_refs: [{ url: 'w' }] })).confidence === 'medium', 'caps: web-only evidence lowers high to medium');
       assert(applyEvidenceCaps(base({ slack_refs: [], case_refs: [{ caseNumber: '1' }] })).confidence === 'medium', 'caps: cases-only evidence lowers high to medium');
       assert(applyEvidenceCaps(base({ slack_refs: [], atlassian_refs: [{ url: 'c' }], web_refs: [{ url: 'w' }] })).confidence === 'high', 'caps: web plus a Confluence ref is not web-only');
-      assert(applyEvidenceCaps(base({ slack_refs: [], web_refs: [{ url: 'w' }], case_refs: [{ caseNumber: '1' }] })).confidence === 'high', 'caps: web plus cases is neither web-only nor cases-only');
+      assert(applyEvidenceCaps(base({ slack_refs: [], web_refs: [{ url: 'w' }], case_refs: [{ caseNumber: '1' }] })).confidence === 'medium', 'caps: web plus cases with no internal ref lowers high to medium');
+      assert(applyEvidenceCaps(base({ web_refs: [{ url: 'w' }], case_refs: [{ caseNumber: '1' }] })).confidence === 'high', 'caps: web plus cases next to an internal ref is not capped by that rule');
+      assert(applyEvidenceCaps(base({ slack_refs: [], kb_refs: [{ url: 'k' }], case_refs: [{ caseNumber: '1' }] })).confidence === 'high', 'caps: cases next to a help-center ref is not capped by that rule');
       assert(applyEvidenceCaps(base({ confidence: 'low', _freshness: { level: 'very-old' } })).confidence === 'low', 'caps: low stays low');
       assert(applyEvidenceCaps(base({ confidence: 'medium', _freshness: { level: 'very-old' } })).confidence === 'medium', 'caps: medium stays medium');
       assert(applyEvidenceCaps(base({ confidence: 'medium' })).confidence === 'medium', 'caps: never raises medium');
@@ -9410,7 +9412,7 @@ console.log('\n🔹 deep research: pipeline assembly');
         llm: [interp({ sources: allSources, cleaned: 'does kickserv integrate with servicetitan' }), evaluator(), resolver({ confidence: 'low', diagnosis: nothing, steps: [] })],
         sources: { slack: fails() },
       });
-      assert(nothingFound.diagnosis === nothing, 'assembly: a nothing-found coverage diagnosis stays grounded when no source returned anything');
+      assert(nothingFound.diagnosis === UNGROUNDED_DIAGNOSIS, 'assembly: a nothing-found coverage-only diagnosis is replaced by the no-match text');
       assert(nothingFound._coverage.find(row => row.source === 'slack').status === 'failed', 'assembly: the coverage markers stay on a nothing-found answer');
 
       const invented = await run({
@@ -9453,7 +9455,7 @@ console.log('\n🔹 deep research: pipeline assembly');
       await run({ llm: [interp({ sources: webPlan, tenant: 'Acme Plumbing' }), evaluator(), resolver()] });
       const webCall = sourceCalls.find(call => call.name === 'web');
       assert.deepEqual(webCall?.options.redact, ['Acme Plumbing'], 'assembly: the web search gets the tenant id to redact');
-      assert(!evaluatorBody().includes('Acme Plumbing"]'), 'assembly: the plan given to the Evaluator is not mutated with the redact list');
+      assert(evaluatorBody().includes('"redact":["model said"]') && !evaluatorBody().includes('"redact":["Acme Plumbing"]'), 'assembly: the Evaluator gets the original plan, with the redact value the model wrote, so the plan was not mutated');
       await run({ llm: [interp({ sources: webPlan, tenant: null }), evaluator(), resolver()] });
       assert.deepEqual(sourceCalls.find(call => call.name === 'web')?.options.redact, [], 'assembly: a missing tenant id leaves an empty redact list');
     });
@@ -9503,6 +9505,7 @@ console.log('\n🔹 deep research: pipeline assembly');
         ['based on past support cases', 'Based on past support cases, turn the toggle on.'],
         ['the not-verified phrase', 'ServiceTitan has not verified this, but turn the toggle on.'],
         ['a cited web host', 'See WWW.Community.Example.org for the toggle.'],
+        ['a cited web host at the end of a sentence', 'The toggle is described on community.example.org.'],
       ]) {
         warned.length = 0;
         const answer = await run({ llm: [interp({ sources: plan, customer: true }), evaluator(), resolver(cited), JSON.stringify({ customer_message: draft })], sources });
@@ -9512,6 +9515,20 @@ console.log('\n🔹 deep research: pipeline assembly');
       warned.length = 0;
       const clean = await run({ llm: [interp({ sources: plan, customer: true }), evaluator(), resolver(cited), JSON.stringify({ customer_message: 'Hi, please turn on Zapier API access.' })], sources });
       assert(clean.customer_message === 'Hi, please turn on Zapier API access.' && !warned.includes(DROP), 'reply guard: a clean draft is kept');
+      const hostCase = async (host, draft) => {
+        const web = { type: 'web', url: `https://${host}/post`, title: 'w', host, date: RECENT };
+        const answer = await run({
+          llm: [interp({ sources: plan, customer: true }), evaluator(), resolver({ atlassian_refs: cited.atlassian_refs, web_refs: [{ url: web.url, title: 'w' }] }), JSON.stringify({ customer_message: draft })],
+          sources: { ...sources, web: returns(web) },
+        });
+        return answer.customer_message;
+      };
+      assert(await hostCase('x.com', 'Check the toggle on netflix.com first.') === 'Check the toggle on netflix.com first.', 'reply guard: host x.com does not match netflix.com');
+      assert(await hostCase('x.com', 'Check the toggle on x.com first.') === undefined, 'reply guard: host x.com matches x.com on its own');
+      assert(await hostCase('forum.example.org', 'See forum.example.org/post for details.') === undefined, 'reply guard: a subdomain host is matched where the draft names it');
+      assert(await hostCase('forum.example.org', 'See old.forum.example.org for details.') === 'See old.forum.example.org for details.', 'reply guard: a longer hostname that ends with the host is not a match');
+      assert(await hostCase('servicetitan.com', 'See help.servicetitan.com for the toggle.') === 'See help.servicetitan.com for the toggle.', 'reply guard: a servicetitan.com web host never drops a draft that mentions help.servicetitan.com');
+      assert(await hostCase('blog.servicetitan.com', 'See blog.servicetitan.com for the toggle.') === 'See blog.servicetitan.com for the toggle.', 'reply guard: a ServiceTitan subdomain is never a web-claim host');
       const reply = replyBody();
       assert(reply.length > 0 && !reply.includes('WEBTEXTMARKER') && !reply.includes('CASETEXTMARKER') && !reply.includes('community.example.org') && !reply.includes(case1.caseNumber), 'reply guard: the Reply request holds no web or case text');
     });
@@ -9563,15 +9580,36 @@ console.log('\n🔹 deep research: pipeline assembly');
       };
       const words = evidenceWords(searched, null, [], { question: 'questiononlyword' });
       assert(['webonlyword', 'headeronlyword', 'webtitleword', 'caseonlyword', 'casetitleword', 'componentword', 'subcomponentword', 'statusword'].every(word => words.has(word)), 'evidenceWords: reads web and cases text, header, titles, component, subcomponent and status');
-      assert(['searched', 'checked', 'nothing', 'past', 'cases', 'confluence', 'public', 'channels'].every(word => words.has(word)), 'evidenceWords: always includes the coverage vocabulary');
-      assert(!words.has('questiononlyword'), 'evidenceWords: question words are not added when a source returned refs');
+      assert(!['searched', 'checked', 'nothing', 'skipped', 'channels'].some(word => words.has(word)), 'evidenceWords: the coverage vocabulary is never added to the evidence');
       const none = evidenceWords({ kb: null, slack: { refs: [] } }, null, [], { question: 'questiononlyword' });
-      assert(none.has('questiononlyword'), 'evidenceWords: question words are added when no source returned anything');
-      assert(evidenceWords(null, null).has('searched') && evidenceWords(undefined, null, undefined).size > 0, 'evidenceWords: null search results do not throw');
+      assert(!words.has('questiononlyword') && !none.has('questiononlyword'), 'evidenceWords: question words are never added, with or without results');
+      assert(evidenceWords(null, null).size > 0 && evidenceWords(undefined, null, undefined).size > 0, 'evidenceWords: null search results do not throw');
 
-      const nothingWords = evidenceWords({}, null, [], { question: 'does kickserv integrate with servicetitan' });
+      const nothingWords = evidenceWords({}, null, []);
       const nothingAnswer = { confidence: 'low', diagnosis: 'No ServiceTitan page found in this search covers Kickserv. Confluence, Jira, the help center, the web and past cases had nothing; Slack could not be checked.', steps: [] };
-      assert(applyGrounding(nothingAnswer, nothingWords) === false, 'grounding: the Kickserv nothing-found coverage diagnosis stays grounded');
+      assert(applyGrounding(nothingAnswer, nothingWords) === true && nothingAnswer.diagnosis === UNGROUNDED_DIAGNOSIS, 'grounding: a nothing-found coverage-only diagnosis is replaced by the no-match text');
+      const angiWords = evidenceWords({ slack: resultOf([refOf.slack(7, RECENT, 'Angi booking provider IDs are not mapped')], ['Angi booking provider IDs are not mapped for the tenant, so leads do not arrive.']) }, null, []);
+      const FABRICATED = [
+        'The search checked sources and found nothing in the empty results so the source status could not be checked and failed. Kickserv pushes invoices nightly through its webhook bridge.',
+        'Yes, Kickserv does integrate with ServiceTitan.',
+        'Kickserv integrates with ServiceTitan natively; past support cases confirm it.',
+        'Kickserv is supported: public channels and past support cases show customers use it with ServiceTitan.',
+        'Kickserv syncs invoices with ServiceTitan through QuickBooks.',
+        'Kickserv past support cases show the web channels failed and could not sync.',
+      ];
+      for (const [situation, evidence] of [['nothing found', nothingWords], ['an Angi Slack result only', angiWords]]) {
+        for (const diagnosis of FABRICATED) {
+          const fabricated = { confidence: 'high', diagnosis, steps: [] };
+          assert(applyGrounding(fabricated, evidence) === true && fabricated.diagnosis === UNGROUNDED_DIAGNOSIS && fabricated.confidence === 'low', `grounding (${situation}): "${diagnosis.slice(0, 50)}…" is replaced`);
+        }
+      }
+      const withStep = { confidence: 'high', diagnosis: 'Zapier API access is disabled on the backend for the tenant.', steps: [{ num: 1, title: 'Enable Zapier API access', detail: 'Enable Zapier API access on the backend for the tenant.', tag: 'backend' }, { num: 2, title: 'Turn on the Kickserv bridge', detail: 'Switch the Kickserv bridge to nightly invoices in ServiceTitan.', tag: 'backend' }] };
+      assert(applyGrounding(withStep, nothingWords) === false && withStep.steps.length === 1 && withStep.steps[0].title === 'Enable Zapier API access', 'grounding: an invented step is filtered out in a nothing-found run');
+      const trailing = { confidence: 'high', diagnosis: 'Angi booking provider IDs are not mapped for the tenant. Confluence, Jira, the help center, the web and past cases had nothing on this.', steps: [] };
+      assert(applyGrounding(trailing, angiWords) === false, 'grounding: a diagnosis with real Slack evidence plus a trailing coverage sentence stays grounded');
+      const caseWords = evidenceWords({ cases: resultOf([refOf.cases(3, RECENT, 'Case 3')], ['Kickserv bridge stalls whenever the token rotates on the account.']) }, null, []);
+      const caseAnswer = { confidence: 'medium', diagnosis: 'The Kickserv bridge stalls whenever the token rotates.', steps: [] };
+      assert(applyGrounding(caseAnswer, caseWords) === false, 'grounding: a diagnosis grounded only in case text stays grounded');
       const inventedAnswer = { confidence: 'high', diagnosis: 'Kickserv pushes invoices nightly through its webhook bridge.', steps: [] };
       assert(applyGrounding(inventedAnswer, nothingWords) === true && inventedAnswer.diagnosis === UNGROUNDED_DIAGNOSIS, 'grounding: an invented claim in a nothing-found situation is still replaced');
       const hedged = { confidence: 'high', diagnosis: 'Kickserv is probably not covered by this search.', steps: [] };

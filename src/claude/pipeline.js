@@ -124,8 +124,10 @@ function citedRefs(answer) {
 }
 
 // Round 1 that found something stays ok: the refinement is an extra search, not a re-check.
+// A failed source stays failed unless round 2 found results: the original query was never answered.
 export function mergeRoundStatus(first, second) {
   if (second === 'skipped' || first === 'ok') return first;
+  if (first === 'failed' && second !== 'ok') return 'failed';
   return second;
 }
 
@@ -154,12 +156,22 @@ function hostOf(ref) {
   return String(host).toLowerCase().replace(/^www\./, '');
 }
 
+// ServiceTitan's own sites are not web claims, and help.servicetitan.com belongs in a draft.
+function isServiceTitanHost(host) {
+  return host === 'servicetitan.com' || host.endsWith('.servicetitan.com');
+}
+
+function mentionsHost(lower, host) {
+  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![a-z0-9.-])(?:www\\.)?${escaped}(?![a-z0-9-])`).test(lower);
+}
+
 function draftCitesResearch(text, webRefs) {
   if (REPLY_RESEARCH_PATTERNS.some((pattern) => pattern.test(text))) return true;
   const lower = text.toLowerCase();
   return listOf(webRefs).some((ref) => {
     const host = hostOf(ref);
-    return host !== '' && lower.includes(host);
+    return host !== '' && !isServiceTitanHost(host) && mentionsHost(lower, host);
   });
 }
 
@@ -314,7 +326,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
     attachCitedDates(answer, searchResults);
     answer._freshness = assessFreshness(citedRefs(answer));
     answer._coverage = describeCoverage(status, searchResults);
-    applyGrounding(answer, evidenceWords(searchResults, teamKnowledge, threadHistory, { question: interp.cleaned_question }));
+    applyGrounding(answer, evidenceWords(searchResults, teamKnowledge, threadHistory));
     applyEvidenceCaps(answer);
 
     const handoffContext = [rawQuery, interp.cleaned_question, answer.issue_title, answer.diagnosis, answer.integration_type].filter(Boolean).join('\n');
