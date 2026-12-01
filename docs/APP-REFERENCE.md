@@ -122,7 +122,7 @@ Every tracked file (`git ls-files`). "Exports" lists the exported names; names m
 | `README.md` | Onboarding: intro, Quick Start, Slack app setup, environment table, tests, CLI, scripts, hosting, layout |
 | `CLAUDE.md` | Instructions for Claude Code sessions (branch workflow, `node test.js`, style, key files) |
 | `cli.js` | Terminal simulator (`npm run cli`): readline loop, accounting check, in-memory cache, `runPipeline`, coloured output, `/wrong` (saves pending feedback), `/feedback` (lists approved), `quit`/`exit`. No exports |
-| `test.js` | The whole unit suite: plain `assert`, mocked `fetch`, no network; about 50 `🔹` sections; exit code 1 on any failure. 1480 asserts at this commit |
+| `test.js` | The whole unit suite: plain `assert`, mocked `fetch`, no network; about 50 `🔹` sections; exit code 1 on any failure. 1485 asserts at this commit |
 
 ### 4.2 `src/` entry point and handlers
 

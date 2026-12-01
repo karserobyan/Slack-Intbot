@@ -16,6 +16,21 @@ function linkedRef(ref) {
   return { title: ref.title, url: ref.url };
 }
 
+const WORD_CHAR = /[A-Za-z0-9_#-]/;
+
+const squash = (text) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+
+// Whole words, like the card's citation linker. A one-word title is never specific enough: a help-center
+// hit titled just "Servicetitan" matched every answer that said "ServiceTitan".
+function namesTitle(text, title) {
+  const needle = squash(title);
+  if (!needle.includes(' ')) return false;
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+    if (!WORD_CHAR.test(text[at - 1] ?? '') && !WORD_CHAR.test(text[at + needle.length] ?? '')) return true;
+  }
+  return false;
+}
+
 export function pickGuide(data) {
   const list = (refs) => (Array.isArray(refs) ? refs : []);
   const kb = list(data?.kb_refs).map(linkedRef).filter(Boolean);
@@ -24,11 +39,11 @@ export function pickGuide(data) {
     .map(linkedRef)
     .filter(Boolean);
 
-  const diagnosis = typeof data?.diagnosis === 'string' ? data.diagnosis.toLowerCase() : '';
+  const diagnosis = typeof data?.diagnosis === 'string' ? squash(data.diagnosis) : '';
 
   // Only a guide the answer itself names: the first search hit is not necessarily about the question
   // (it once put a Trane article above an answer saying the hits were for other integrations).
-  return [...kb, ...confluence].find((ref) => diagnosis.includes(ref.title.toLowerCase())) ?? null;
+  return [...kb, ...confluence].find((ref) => namesTitle(diagnosis, ref.title)) ?? null;
 }
 
 function splitSentences(text) {
