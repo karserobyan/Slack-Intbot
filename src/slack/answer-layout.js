@@ -25,9 +25,10 @@ export function pickGuide(data) {
     .filter(Boolean);
 
   const diagnosis = typeof data?.diagnosis === 'string' ? data.diagnosis.toLowerCase() : '';
-  const quoted = [...kb, ...confluence].find((ref) => diagnosis.includes(ref.title.toLowerCase()));
 
-  return quoted ?? kb[0] ?? confluence[0] ?? null;
+  // Only a guide the answer itself names: the first search hit is not necessarily about the question
+  // (it once put a Trane article above an answer saying the hits were for other integrations).
+  return [...kb, ...confluence].find((ref) => diagnosis.includes(ref.title.toLowerCase())) ?? null;
 }
 
 function splitSentences(text) {

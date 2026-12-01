@@ -905,7 +905,38 @@ assert(cardStepLines(guideCard).length === 5, `guide: at most 5 step lines (got 
 assert(cardStepLines(guideCard).every(l => (l.split(' — ').slice(1).join(' — ')).length <= 140), 'guide: each step detail part is at most 140 characters');
 assert(cardStepLines(guideCard)[0] === '🔵 *1. Step title 1* — Open the Zapier settings for step 1.', 'guide: a step line is the dot, bold title and first sentence');
 assert(cardStepLines(guideCard)[4].startsWith('⚪ '), 'guide: an unknown tag falls back to the white dot');
-assert(guideCard.filter(b => b.type === 'section').length === 2, 'guide: steps render as one section, not one block per step');
+assert(guideCard.filter(b => b.type === 'section').length === 3, 'guide: Start here, Answer and Steps are three sections; steps are one section, not one block per step');
+const guideSections = cardSections(guideCard);
+assert(
+  guideSections[0].startsWith('*Start here*') && guideSections[1].startsWith('*Answer*\n') && guideSections[2].startsWith('*Steps*\n'),
+  'guide: the order is Start here, then the Answer, then the Steps',
+);
+assert(guideSections[1].startsWith('*Answer*\nAPI access is off for this tenant.'), 'guide: the answer paragraph is on the card, not hidden behind a button');
+assert(guideSections[1].includes('<https://help.servicetitan.com/zapier-setup|Setting up Zapier with ServiceTitan>'), 'guide: the answer keeps its cited sentence with the link');
+assert(guideSections[1].replace('*Answer*\n', '').split(/(?<=[.!?])\s+(?=[A-Z<])/).length <= 3, 'guide: the answer is at most 3 sentences');
+
+// Regression 2026-12-01: an uncited first help-center hit must never become "Start here", and the answer must stay visible.
+const ahsDiagnosis = "I couldn't find setup instructions for connecting American Home Shield to ServiceTitan. The only AHS material in the research is two Slack threads where a tenant's AHS warranty alerts feed a call-booking workflow, and the snippets don't include setup steps. The help-center hits are for other integrations (Trane/American Standard, Home Depot, SmartAC.com), so I can't carry their steps over to AHS. According to the threads in #ask-integrations, AHS appears in this context only as a call-booking workflow.";
+const ahsKb = [
+  { title: 'Trane/American Standard Leads Integration', url: 'https://help.servicetitan.com/docs/trane-american-standard-leads-integration', snippet: '' },
+  { title: 'The Home Depot Home Services Leads Integration', url: 'https://help.servicetitan.com/docs/home-depot-leads-integration', snippet: '' },
+];
+const ahsCard = buildResponseBlocks({
+  ...intentBase,
+  issue_title: 'Connecting American Home Shield to ServiceTitan',
+  diagnosis: ahsDiagnosis,
+  kb_refs: ahsKb,
+  atlassian_refs: [],
+  slack_refs: [],
+  steps: [{ num: 1, title: 'Hand this to the integrations channel', detail: 'I searched but could not find specific information about this integration.', tag: 'escalate' }],
+  _intent: 'integration-setup',
+});
+const ahsJson = JSON.stringify(ahsCard);
+assert(!ahsJson.includes('*Start here*'), 'regression: an uncited help-center hit is not shown as Start here');
+assert(!cardSections(ahsCard).some(t => t.includes('trane-american-standard-leads-integration')), 'regression: no section of the card promotes the Trane article whose answer says it is for other integrations');
+assert(cardSections(ahsCard)[0].startsWith("*Answer*\nI couldn't find setup instructions for connecting American Home Shield"), 'regression: the answer paragraph leads the card');
+assert(cardSections(ahsCard)[0].includes("The only AHS material in the research is two Slack threads"), 'regression: the answer keeps its first two sentences, which carry the real finding');
+assert(ahsJson.includes('Sources: '), 'the citation guarantee still holds: with no linked citation the card keeps its Sources line');
 assert(guideCard[0].type === 'header' && guideCard[1].type === 'divider' && guideCard.at(-1).type === 'divider', 'guide: header, divider, ..., divider');
 assert(!guideCard.some(b => b.type === 'context' && b.elements[0].text.startsWith('Sources: ')), 'guide: no Sources line when *Start here* already links a source');
 
@@ -980,7 +1011,10 @@ const shortSteps = [
 const nothingCutGuide = buildResponseBlocks({ ...intentBase, _intent: 'how-to', diagnosis: '', steps: shortSteps });
 assert(!cardActionIds(nothingCutGuide).includes('view_full_steps_modal'), 'buttons: no Full steps on a guide card when nothing was cut');
 assert(!cardActionIds(nothingCutGuide).includes('view_draft_modal'), 'buttons: no Draft when no other team is needed');
-assert(cardActionIds(buildResponseBlocks({ ...intentBase, _intent: 'how-to', steps: shortSteps })).includes('view_full_steps_modal'), 'buttons: Full steps on a guide card when the research is hidden');
+assert(cardActionIds(buildResponseBlocks({ ...intentBase, _intent: 'how-to', steps: shortSteps })).includes('view_full_steps_modal'), 'buttons: Full steps on a guide card when the answer was cut to 3 sentences');
+const shortGuide = buildResponseBlocks({ ...intentBase, _intent: 'how-to', diagnosis: 'API access must stay on for Zapier. See Setting up Zapier with ServiceTitan.', steps: shortSteps });
+assert(!cardActionIds(shortGuide).includes('view_full_steps_modal'), 'buttons: no Full steps on a guide card whose answer and steps fit in full');
+assert(cardSections(shortGuide).length === 3 && cardSections(shortGuide)[1].startsWith('*Answer*\n'), 'guide: a short answer is shown in full between Start here and the steps');
 const nothingCutAnswer = buildResponseBlocks({ ...intentBase, _intent: 'policy', diagnosis: 'API access must stay on for Zapier.', steps: shortSteps });
 assert(!cardActionIds(nothingCutAnswer).includes('view_full_steps_modal'), 'buttons: no Full steps on an answer card when nothing was cut');
 assert(cardActionIds(answerCard).includes('view_full_steps_modal'), 'buttons: Full steps on an answer card when steps were cut');
@@ -1012,6 +1046,7 @@ const noGuideCard = buildResponseBlocks({
 });
 assert(!JSON.stringify(noGuideCard).includes('*Start here*'), 'no guide refs: no *Start here* section');
 assert(cardStepLines(noGuideCard).length === 5, 'no guide refs: steps still render');
+assert(cardSections(noGuideCard)[0].startsWith('*Answer*\n'), 'no guide refs: the answer leads the card');
 
 // Review Focus 2: no empty-text blocks
 for (const intent of ['how-to', 'troubleshooting']) {
@@ -5803,16 +5838,21 @@ assert(
   'pickGuide prefers the KB ref over a Confluence ref when both titles are in the diagnosis',
 );
 assert(
-  pickGuide({ diagnosis: 'No title is quoted here.', kb_refs: guideKb, atlassian_refs: guideConfluence })?.url === 'https://kb.test/marketing-pro',
-  'pickGuide falls back to the first KB ref',
+  pickGuide({ diagnosis: 'No title is quoted here.', kb_refs: guideKb, atlassian_refs: guideConfluence }) === null,
+  'pickGuide returns null when no title is quoted in the diagnosis (an uncited first KB ref is not a guide)',
 );
 assert(
-  JSON.stringify(pickGuide({ kb_refs: guideKb })) === JSON.stringify({ title: 'Marketing Pro setup guide', url: 'https://kb.test/marketing-pro' }),
-  'pickGuide returns exactly the title and url of the ref',
+  pickGuide({ diagnosis: 'The help-center hits are for other integrations, so I cannot carry their steps over.', kb_refs: guideKb }) === null,
+  'pickGuide does not offer the first help-center hit when the diagnosis says those hits are for something else',
+);
+assert(pickGuide({ kb_refs: guideKb }) === null, 'pickGuide returns null without a diagnosis even when KB refs exist');
+assert(
+  JSON.stringify(pickGuide({ diagnosis: 'Open the Marketing Pro setup guide first.', kb_refs: guideKb })) === JSON.stringify({ title: 'Marketing Pro setup guide', url: 'https://kb.test/marketing-pro' }),
+  'pickGuide returns exactly the title and url of the quoted ref',
 );
 assert(
-  pickGuide({ diagnosis: 'Nothing quoted.', kb_refs: [], atlassian_refs: guideConfluence })?.url === 'https://wiki.test/webhook-runbook',
-  'pickGuide falls back to the first Confluence ref and skips Jira',
+  pickGuide({ diagnosis: 'Nothing quoted.', kb_refs: [], atlassian_refs: guideConfluence }) === null,
+  'pickGuide does not fall back to an uncited Confluence ref',
 );
 assert(
   pickGuide({
@@ -5832,7 +5872,7 @@ assert(
 assert(pickGuide({}) === null, 'pickGuide returns null with no refs');
 assert(pickGuide({ diagnosis: undefined, kb_refs: undefined, atlassian_refs: undefined }) === null, 'pickGuide tolerates undefined diagnosis and ref lists');
 assert(
-  pickGuide({ kb_refs: [{ title: 'No link guide' }, { title: 'Linked guide', url: 'https://kb.test/linked' }] })?.url === 'https://kb.test/linked',
+  pickGuide({ diagnosis: 'See No link guide and Linked guide.', kb_refs: [{ title: 'No link guide' }, { title: 'Linked guide', url: 'https://kb.test/linked' }] })?.url === 'https://kb.test/linked',
   'pickGuide skips refs that have no url',
 );
 
@@ -5892,7 +5932,7 @@ assert(lateLinkStep.length <= 140 && lateLinkStep.endsWith('…'), 'oneLineStep 
 assert(!/<[^>]*$/.test(lateLinkStep), 'oneLineStep does not leave an unclosed < when the cut lands inside a link');
 assert(lateLinkStep === `${'word '.repeat(21).trim()}…`, 'oneLineStep cuts before the dangling link and trims trailing space');
 assert(
-  pickGuide({ kb_refs: [{ title: '', url: 'https://help.servicetitan.com/a' }, { title: 'B', url: 'https://help.servicetitan.com/b' }] })?.title === 'B',
+  pickGuide({ diagnosis: 'Read B for details.', kb_refs: [{ title: '', url: 'https://help.servicetitan.com/a' }, { title: 'B', url: 'https://help.servicetitan.com/b' }] })?.title === 'B',
   'pickGuide skips a ref with an empty title',
 );
 assert(oneLineStep({}) === '', 'oneLineStep returns an empty string for a missing detail');
