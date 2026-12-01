@@ -111,6 +111,15 @@ function verifyFixture(actual, expected) {
     }
   }
 
+  if (Array.isArray(expected.diagnosis_order)) {
+    const positions = expected.diagnosis_order.map(needle => diagnosis.indexOf(needle.toLowerCase()));
+    results.push(check(
+      `diagnosis mentions ${expected.diagnosis_order.map(n => `"${n}"`).join(' before ')}`,
+      typeof actual.diagnosis === 'string' && positions.every((pos, i) => pos >= 0 && (i === 0 || pos > positions[i - 1])),
+      `actual diagnosis: ${JSON.stringify(actual.diagnosis)}`,
+    ));
+  }
+
   if (expected.confidence_or_involvement) {
     const isLowConf = actual.confidence === 'low';
     const involvementNeeded = actual.involvement?.needed === true;

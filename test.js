@@ -8926,7 +8926,7 @@ console.log('\n🔹 deep research: resolver and reply');
   const sent = [];
   const answering = (text) => async (url, opts) => {
     const u = typeof url === 'string' ? url : url.toString();
-    if (!u.includes('truefoundry.cloud')) return realFetch(url, opts);
+    if (!u.includes('truefoundry.cloud')) throw new Error(`unexpected network call in a hermetic test: ${u}`);
     sent.push(JSON.parse(opts.body));
     return new Response(JSON.stringify({
       content: [{ type: 'text', text }],
@@ -9001,6 +9001,7 @@ console.log('\n🔹 deep research: resolver and reply');
       issue_title: 'T', diagnosis: `d ${lone}`, steps: [], involvement: { needed: false },
       web_refs: [{ url: 'https://example.test/a', title: 'A' }],
       case_refs: [{ caseNumber: '01234567' }],
+      sources_used: ['slack', 'web', 'cases'],
       _freshness: { band: 'old' }, _coverage: { slack: 'ok' }, _cleanedQuestion: 'secret',
     };
     const before = JSON.stringify(resolver);
@@ -9011,7 +9012,9 @@ console.log('\n🔹 deep research: resolver and reply');
     assert(reply.includes('[SLACK RESULTS]') && reply.includes('[KB RESULTS]'), 'reply: the four existing research blocks stay');
     const embedded = JSON.parse(block(reply, 'RESOLVER').slice('[RESOLVER]\n'.length, -'\n[/RESOLVER]'.length));
     assert(!('web_refs' in embedded) && !('case_refs' in embedded) && !Object.keys(embedded).some(k => k.startsWith('_')) && embedded.issue_title === 'T', 'reply: the embedded resolver JSON has no web_refs, case_refs or underscore keys');
+    assert(embedded.sources_used.join() === 'slack', 'reply: the embedded sources_used drops web and cases');
     assert(JSON.stringify(resolver) === before, 'reply: the caller\'s resolver object is not mutated');
+    assert(await answering('{}')('https://example.test/').then(() => false, () => true), 'mock: a non-gateway URL throws instead of reaching the network');
     assert(reply.isWellFormed() && reply.includes('SLACK text �'), 'reply: lone surrogates reach the request as well-formed text');
 
     assert(/has not verified/.test(RESOLVER_PROMPT) && /past case 01234567 \(Zapier, Mar 2025\)/.test(RESOLVER_PROMPT) && /based on past support cases/.test(RESOLVER_PROMPT), 'resolver prompt: unverified web caveat and the case citation form');
@@ -9028,6 +9031,10 @@ console.log('\n🔹 deep research: resolver and reply');
       .replace('block may be present', '');
     assert(withoutBanList !== RESOLVER_PROMPT && !/\b(likely|probably)\b|may be|could be/i.test(withoutBanList), 'resolver prompt: no banned hedge appears outside the two ban lists and two existing instructions, so no example sentence uses one');
     assert(/past support cases/.test(REPLY_PROMPT) && /web/.test(REPLY_PROMPT) && /another customer/.test(REPLY_PROMPT), 'reply prompt: forbids mentioning past cases, web claims or another customer');
+    assert(['non-ServiceTitan website', "'past case'", "'based on past support cases'", "'ServiceTitan has not verified this'"].every(m => REPLY_PROMPT.includes(m)), 'reply prompt: names the markers of resolver sentences to leave out');
+    assert(!/covers AHS|nothing on AHS|#integrations thread/.test(RESOLVER_PROMPT) && RESOLVER_PROMPT.includes("Housecall Pro's help page documents a Dispatch.me integration") && RESOLVER_PROMPT.includes('#<channel>') && RESOLVER_PROMPT.includes('<the integration>'), 'resolver prompt: rule examples use placeholders; the web-attribution example stays');
+    assert(RESOLVER_PROMPT.includes('"sources_used": ["slack", "confluence", "jira", "kb"]') && (RESOLVER_PROMPT.match(/\(only when cited; omit otherwise\)/g) ?? []).length === 2 && /"web" and "cases" are added to sources_used only when used/.test(RESOLVER_PROMPT), 'resolver prompt: the template marks web_refs and case_refs as optional and sources_used shows the four original values');
+    assert(/semicolon/.test(RESOLVER_PROMPT), 'resolver prompt: a caveat joins its finding with a semicolon');
 
     assert(missingResolverFields(validResolver).length === 0, 'schema: a valid resolver still has no missing fields');
     assert(Array.isArray(OPTIONAL_RESOLVER_FIELDS) && Object.isFrozen(OPTIONAL_RESOLVER_FIELDS) && OPTIONAL_RESOLVER_FIELDS.join() === 'web_refs,case_refs', 'schema: OPTIONAL_RESOLVER_FIELDS is web_refs, case_refs and frozen');
@@ -9039,12 +9046,12 @@ console.log('\n🔹 deep research: resolver and reply');
     assert(added.every(f => Array.isArray(f.expected.diagnosis_contains) && f.input.searchStatus && Object.values(f.input.searchResults).every(r => r === null || (typeof r.text === 'string' && Array.isArray(r.refs) && Array.isArray(r.blocks)))), 'answerer fixtures: the new ones carry diagnosis_contains, a searchStatus and results in the new shape');
     const [ahs, oldSlack, casesOnly, disagree, nothing] = added;
     assert(ahs.expected.diagnosis_contains.join() === 'Dispatch.me,verified' && ahs.expected.confidence_in.join() === 'medium,low' && ahs.input.searchResults.web?.text, 'answerer fixtures: AHS expects Dispatch.me and verified with medium or low');
-    assert(oldSlack.expected.diagnosis_contains.join() === '2023' && oldSlack.input.searchResults.slack.refs.length === 1, 'answerer fixtures: old Slack expects 2023');
-    assert(casesOnly.expected.diagnosis_lacks.join() === 'Acme' && casesOnly.expected.diagnosis_contains.join() === 'past' && /Acme/.test(casesOnly.input.searchResults.cases.text), 'answerer fixtures: cases-only expects past and never Acme');
-    assert(disagree.expected.diagnosis_contains.join() === '2026,2023' && disagree.input.searchResults.confluence && disagree.input.searchResults.slack, 'answerer fixtures: disagreement expects both years');
-    assert(nothing.expected.diagnosis_contains.join() === 'Slack' && nothing.input.searchStatus.slack === 'failed', 'answerer fixtures: nothing-found with Slack failed expects Slack');
+    assert(oldSlack.expected.diagnosis_contains.join() === '2023' && oldSlack.expected.confidence_in.join() === 'medium,low' && oldSlack.input.searchResults.slack.refs.length === 1, 'answerer fixtures: old Slack expects 2023 with medium or low');
+    assert(casesOnly.expected.diagnosis_lacks.join() === 'Acme,555' && casesOnly.expected.diagnosis_contains.join() === 'based on past support cases' && /Acme/.test(casesOnly.input.searchResults.cases.text) && /555/.test(casesOnly.input.searchResults.cases.text), 'answerer fixtures: cases-only expects based on past support cases and never Acme or 555');
+    assert(disagree.expected.diagnosis_contains.join() === '2026,2023' && disagree.expected.diagnosis_order?.join() === '2026,2023' && disagree.expected.confidence_in?.join() === 'medium,low' && disagree.input.searchResults.confluence && disagree.input.searchResults.slack, 'answerer fixtures: disagreement expects both years, 2026 first, medium or low');
+    assert(nothing.expected.diagnosis_contains.join() === 'Slack,could not be checked' && nothing.expected.diagnosis_lacks?.join() === 'does not exist' && nothing.input.searchStatus.slack === 'failed', 'answerer fixtures: nothing-found expects Slack could not be checked and never does not exist');
     const runnerText = await readFile(new URL('./scripts/run-answerer-fixtures.js', import.meta.url), 'utf-8');
-    assert(runnerText.includes('diagnosis_contains') && runnerText.includes('diagnosis_lacks'), 'answerer runner: checks diagnosis_contains and diagnosis_lacks');
+    assert(runnerText.includes('diagnosis_contains') && runnerText.includes('diagnosis_lacks') && runnerText.includes('diagnosis_order'), 'answerer runner: checks diagnosis_contains, diagnosis_lacks and diagnosis_order');
   } finally {
     globalThis.fetch = realFetch;
     if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;

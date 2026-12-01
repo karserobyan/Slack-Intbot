@@ -149,9 +149,13 @@ export async function runResolver({
 }
 
 function resolverForReply(resolver) {
-  return Object.fromEntries(Object.entries(resolver).filter(([key]) => (
+  const copy = Object.fromEntries(Object.entries(resolver).filter(([key]) => (
     key !== 'web_refs' && key !== 'case_refs' && !key.startsWith('_')
   )));
+  if (Array.isArray(copy.sources_used)) {
+    copy.sources_used = copy.sources_used.filter((source) => source !== 'web' && source !== 'cases');
+  }
+  return copy;
 }
 
 /**

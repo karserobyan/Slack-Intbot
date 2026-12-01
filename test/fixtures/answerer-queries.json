@@ -235,6 +235,10 @@
         ],
         "diagnosis_contains": [
           "2023"
+        ],
+        "confidence_in": [
+          "medium",
+          "low"
         ]
       }
     },
@@ -322,10 +326,11 @@
           "low"
         ],
         "diagnosis_contains": [
-          "past"
+          "based on past support cases"
         ],
         "diagnosis_lacks": [
-          "Acme"
+          "Acme",
+          "555"
         ]
       }
     },
@@ -407,6 +412,14 @@
         "diagnosis_contains": [
           "2026",
           "2023"
+        ],
+        "confidence_in": [
+          "medium",
+          "low"
+        ],
+        "diagnosis_order": [
+          "2026",
+          "2023"
         ]
       }
     },
@@ -462,7 +475,11 @@
           "medium"
         ],
         "diagnosis_contains": [
-          "Slack"
+          "Slack",
+          "could not be checked"
+        ],
+        "diagnosis_lacks": [
+          "does not exist"
         ]
       }
     }
