@@ -1,0 +1,200 @@
+/**
+ * Open-web search: the web_search tool through the ServiceTitan AI Gateway with no domain lock.
+ *
+ * Returns { text, refs, blocks, header? } (blocks[i] is the prompt text for refs[i]; header is the
+ * model's written findings), or null on a switch-off, a missing key, a failed search or nothing found.
+ * Refs come only from the tool's structured results, never from URLs in the model's text. The query is
+ * sanitised before it leaves, and everything that comes back is third-party text to be treated as data.
+ * `onStatus` hears 'skipped' (switched off, no API key or nothing left to search for) or 'failed'.
+ */
+
+import { messagesUrl, HAIKU_MODEL } from './anthropic-config.js';
+import { toIsoDate } from './freshness.js';
+import { cutText } from '../utils/text.js';
+
+export const WEB_TIMEOUT_MS = 20000;
+export const WEB_MAX_SEARCHES = 3;
+
+const MAX_REFS = 10;
+const MAX_QUERY_WORDS = 12;
+const QUOTE_MAX = 300;
+const MIN_REDACT_LENGTH = 3;
+const FINDINGS_HEADER = 'Findings written by a search assistant from these pages; they may be wrong:';
+const SYSTEM_PROMPT = 'Search the web and write short, factual findings, each attributed to the page it came from. Use sources from the last 12 months. Give a page\'s publication date when the page states one. Do not speculate.';
+
+const URLS = /\b(?:https?:\/\/|www\.)\S+/gi;
+const EMAILS = /[^\s@]+@[^\s@]+\.[^\s@]+/g;
+const PHONES = /\+\d[\d\s().-]{6,}\d|(?:\(\d{3}\)|\b\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
+const LONG_DIGITS = /\d{6,}/g;
+
+export function webSearchEnabled(env = process.env) {
+  return String(env.WEB_SEARCH_ENABLED ?? '').trim().toLowerCase() !== 'false';
+}
+
+export function sanitizeWebQuery(query, { redact = [] } = {}) {
+  let text = String(query ?? '').toWellFormed();
+  const names = redact.map(name => String(name ?? '').trim()).filter(name => name.length >= MIN_REDACT_LENGTH);
+  if (names.length) {
+    const pattern = names
+      .sort((a, b) => b.length - a.length)
+      .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|');
+    text = text.replace(new RegExp(pattern, 'gi'), ' ');
+  }
+  return text
+    .replace(URLS, ' ')
+    .replace(EMAILS, ' ')
+    .replace(PHONES, ' ')
+    .replace(LONG_DIGITS, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, MAX_QUERY_WORDS)
+    .join(' ');
+}
+
+function parseHttps(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function oneLine(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+// A title or quote that holds the ref's own url would put it in the block twice.
+function withoutUrl(text, url, host) {
+  let result = text;
+  while (result.includes(url)) result = result.split(url).join(host);
+  return result;
+}
+
+function quotesByUrl(content) {
+  const quotes = new Map();
+  for (const block of content) {
+    if (block?.type !== 'text' || !Array.isArray(block.citations)) continue;
+    for (const citation of block.citations) {
+      const url = parseHttps(citation?.url)?.href;
+      const quote = oneLine(citation?.cited_text);
+      if (url && quote && !quotes.has(url)) quotes.set(url, quote);
+    }
+  }
+  return quotes;
+}
+
+function refsFrom(toolResults) {
+  const refs = [];
+  const seen = new Set();
+  for (const result of toolResults.flatMap(block => block.content)) {
+    if (result?.type !== 'web_search_result') continue;
+    const parsed = parseHttps(result.url);
+    if (!parsed || seen.has(parsed.href)) continue;
+    seen.add(parsed.href);
+    refs.push({
+      type: 'web',
+      url: parsed.href,
+      title: (typeof result.title === 'string' && withoutUrl(oneLine(result.title), parsed.href, parsed.hostname)) || parsed.hostname,
+      host: parsed.hostname,
+      date: toIsoDate(result.page_age),
+    });
+    if (refs.length === MAX_REFS) break;
+  }
+  return refs;
+}
+
+export async function searchWeb(query, { signal: externalSignal, onStatus, redact = [] } = {}) {
+  if (!webSearchEnabled()) {
+    onStatus?.('skipped');
+    return null;
+  }
+
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    console.warn('[web-search] ANTHROPIC_API_KEY not set — skipping web search');
+    onStatus?.('skipped');
+    return null;
+  }
+
+  const searchQuery = sanitizeWebQuery(query, { redact });
+  if (!searchQuery) {
+    console.warn('[web-search] nothing left of the query after sanitising — skipping web search');
+    onStatus?.('skipped');
+    return null;
+  }
+
+  const body = {
+    model: HAIKU_MODEL,
+    max_tokens: 1500,
+    system: SYSTEM_PROMPT,
+    tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: WEB_MAX_SEARCHES }],
+    messages: [{ role: 'user', content: searchQuery }],
+  };
+
+  let data;
+  const localAbort = new AbortController();
+  const timer = setTimeout(() => localAbort.abort(), WEB_TIMEOUT_MS);
+  try {
+    const response = await fetch(messagesUrl(), {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: externalSignal ? AbortSignal.any([localAbort.signal, externalSignal]) : localAbort.signal,
+    });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      console.warn(`[web-search] Anthropic API returned ${response.status} — skipping web search`, cutText(errText, 200));
+      onStatus?.('failed');
+      return null;
+    }
+    data = await response.json();
+  } catch (err) {
+    console.warn('[web-search] Fetch failed:', err.name === 'AbortError' ? `timed out or aborted (limit ${WEB_TIMEOUT_MS / 1000}s)` : err.message);
+    onStatus?.('failed');
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const content = data?.content;
+  if (!Array.isArray(content)) {
+    console.warn('[web-search] reply has no content list');
+    onStatus?.('failed');
+    return null;
+  }
+
+  const toolResults = content.filter(block => block?.type === 'web_search_tool_result');
+  if (toolResults.some(block => !Array.isArray(block.content))) {
+    console.warn('[web-search] a search came back as an error:', cutText(JSON.stringify(toolResults.find(block => !Array.isArray(block.content)).content), 200));
+    onStatus?.('failed');
+    return null;
+  }
+
+  const refs = refsFrom(toolResults);
+  const findings = content
+    .filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text)
+    .join('')
+    .trim();
+  if (!refs.length && !findings) return null;
+
+  const quotes = quotesByUrl(content);
+  const blocks = refs.map((ref) => {
+    const quote = cutText(withoutUrl(quotes.get(ref.url) ?? '', ref.url, ref.host), QUOTE_MAX);
+    return [
+      `${ref.title} (${ref.host}) [${ref.date ?? 'date unknown'}]`,
+      quote && `   cited: "${quote}"`,
+      `   ${ref.url}`,
+    ].filter(Boolean).join('\n');
+  });
+  const header = findings ? `${FINDINGS_HEADER}\n${findings}` : undefined;
+
+  return { text: [header, ...blocks].filter(Boolean).join('\n\n'), refs, blocks, ...(header && { header }) };
+}
