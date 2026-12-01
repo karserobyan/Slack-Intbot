@@ -8075,6 +8075,417 @@ console.log('\n🔹 deep research: shared scrub');
   assert(Date.now() - blobStart < 1500, 'shared scrub: 130,000 character blobs are stripped in well under a second each');
 }
 
+import { executeSearchPlanDetailed, _setSourceFuncForTest } from './src/claude/search-executor.js';
+import { SOURCE_LABELS, SOURCE_SCOPES, describeCoverage, coverageLine } from './src/claude/coverage.js';
+
+console.log('\n🔹 deep research: executor and coverage');
+{
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const realInfo = console.info;
+  const ENV_NAMES = ['ANTHROPIC_API_KEY', 'ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN', 'SLACK_USER_TOKEN', 'WEB_SEARCH_ENABLED', 'CASES_ENABLED', 'SNOWFLAKE_ACCOUNT_URL', 'SNOWFLAKE_TOKEN', 'SNOWFLAKE_WAREHOUSE', 'SNOWFLAKE_ROLE'];
+  const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
+  const setEnv = (values) => {
+    for (const name of ENV_NAMES) {
+      if (values[name] === undefined) delete process.env[name];
+      else process.env[name] = values[name];
+    }
+  };
+  try {
+    const infoLines = [];
+    console.warn = () => {};
+    console.info = (...args) => infoLines.push(args.map(String).join(' '));
+
+    const ALL_ON = {
+      ANTHROPIC_API_KEY: 'test-key',
+      ATLASSIAN_EMAIL: 'a@b.c',
+      ATLASSIAN_API_TOKEN: 't',
+      SLACK_USER_TOKEN: 'xoxp-real',
+      CASES_ENABLED: 'true',
+      SNOWFLAKE_ACCOUNT_URL: 'https://test-acct.snowflakecomputing.com',
+      SNOWFLAKE_TOKEN: 'pat-FAKE-TOKEN-for-tests',
+      SNOWFLAKE_WAREHOUSE: 'TEST_WH',
+      SNOWFLAKE_ROLE: 'TEST_ROLE',
+    };
+    setEnv(ALL_ON);
+
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    const NAMES = ['cases', 'confluence', 'jira', 'kb', 'slack', 'web'];
+    const hoursAgo = n => new Date(Date.now() - n * 3_600_000);
+    const COLUMNS = ['CASE_NUMBER', 'COMPONENT', 'SUBCOMPONENT', 'STATUS', 'CASE_WHEN', 'SUBJECT', 'ISSUE_INFORMATION_C', 'RESOLUTION_C', 'JIRA_BUG_KEY', 'TOTAL'];
+    const slackHit = (n, channel = 'CPRI') => ({
+      permalink: `https://acme.slack.com/archives/${channel}/p${n}`,
+      ts: `${Math.floor(hoursAgo(n).getTime() / 1000)}.000100`,
+      channel: { id: channel, name: 'support', is_private: false },
+      text: `Slack hit ${n}`,
+    });
+    const confluencePage = n => ({ title: `Confluence page ${n}`, url: `/spaces/IPD/pages/${n}/Page-${n}`, excerpt: `excerpt ${n}`, lastModified: hoursAgo(n).toISOString() });
+    const jiraIssue = n => ({ key: `INT-${n}`, fields: { summary: `Jira issue ${n}`, status: { name: 'Open' }, updated: hoursAgo(n).toISOString(), description: `Description ${n}` } });
+    const searchTool = (host, numbers) => [{
+      type: 'web_search_tool_result',
+      tool_use_id: 'srvtoolu_1',
+      content: numbers.map(n => ({ type: 'web_search_result', title: `${host} page ${n}`, url: `https://${host}/p${n}`, encrypted_content: 'enc' })),
+    }];
+    const kbHits = (...numbers) => searchTool('help.servicetitan.com', numbers);
+    const webHits = (...numbers) => searchTool('example.com', numbers);
+    const caseRows = (...numbers) => numbers.map(number => [number, 'Integrations', 'Zapier', 'Closed', hoursAgo(48).toISOString().slice(0, 10), `Subject ${number}`, 'Issue text', 'Resolution text', null, '3']);
+
+    const defaults = {
+      slack: () => [slackHit(1)],
+      confluence: () => [confluencePage(1)],
+      jira: () => [jiraIssue(1)],
+      kb: () => kbHits(1),
+      web: () => webHits(1),
+      cases: () => caseRows('01000001'),
+    };
+    let world = defaults;
+    const use = overrides => { world = { ...defaults, ...overrides }; };
+    const answer = (value, toBody) => {
+      if (value instanceof Error) throw value;
+      return typeof value === 'number' ? json({}, value) : json(toBody(value));
+    };
+
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const target = String(url);
+      calls.push({ url: target, init });
+      if (init.signal?.aborted) throw init.signal.reason;
+      if (target.includes('slack.com/api/search.messages')) {
+        return answer(world.slack(new URL(target).searchParams.get('query')), matches => ({ ok: true, messages: { matches } }));
+      }
+      if (target.includes('slack.com/api/conversations.replies')) return json({ ok: true, messages: [] });
+      if (target === messagesUrl()) {
+        const body = JSON.parse(init.body);
+        return answer(body.tools[0].allowed_domains ? world.kb(body) : world.web(body), content => ({ content }));
+      }
+      if (target.includes('/wiki/rest/api/search')) {
+        return answer(world.confluence(new URL(target).searchParams.get('cql')), results => ({ results }));
+      }
+      if (target.includes('/wiki/rest/api/content/')) {
+        return json({ body: { storage: { value: `<p>Body of ${target.match(/content\/(\d+)/)[1]}</p>` } } });
+      }
+      if (target.includes('/rest/api/3/search/jql')) {
+        return answer(world.jira(JSON.parse(init.body).jql), issues => ({ issues }));
+      }
+      if (target.includes('snowflakecomputing.com/api/v2/statements')) {
+        return answer(world.cases(init.body), rows => ({ resultSetMetaData: { rowType: COLUMNS.map(name => ({ name })) }, data: rows }));
+      }
+      return json({}, 404);
+    };
+    const callsTo = part => calls.filter(call => call.url.includes(part));
+    const gatewayCalls = () => calls.filter(call => call.url === messagesUrl());
+    const webCalls = () => gatewayCalls().filter(call => !JSON.parse(call.init.body).tools[0].allowed_domains);
+    const searchedFor = () => callsTo('search.messages').map(call => new URL(call.url).searchParams.get('query')).sort();
+
+    let events = [];
+    const run = (sources, options = {}) => {
+      calls.length = 0;
+      infoLines.length = 0;
+      events = [];
+      return executeSearchPlanDetailed({ sources }, { onProgress: event => events.push(event), ...options });
+    };
+    const src = (name, extra = {}) => ({ name, priority: `p-${name}`, query: `${name} query`, ...extra });
+    const everySource = () => NAMES.map(name => src(name));
+    const urlsOf = result => result.refs.map(ref => ref.url);
+
+    use({});
+    const full = await run(everySource());
+    assert.deepEqual(Object.keys(full.results).sort(), NAMES, 'executor: results has the six source keys');
+    assert.deepEqual(Object.keys(full.status).sort(), NAMES, 'executor: status has the six source keys');
+    assert(NAMES.every(name => full.status[name] === 'ok'), 'executor: every source that returned a ref is ok');
+    assert(NAMES.every(name => full.results[name].refs.length === 1 && full.results[name].priority === `p-${name}`), 'executor: every result keeps its refs and carries the plan priority, web and cases included');
+    assert(full.results.web.refs[0].url === 'https://example.com/p1' && full.results.cases.refs[0].caseNumber === '01000001' && full.results.cases.total === 3, 'executor: the web result holds the search tool link and the cases result holds its case number and total');
+    assert.deepEqual(events.filter(event => event.phase === 'tool_start').map(event => event.tool).sort(), NAMES, 'executor: every source reports a tool_start, web and cases included');
+    assert.deepEqual(events.find(event => event.phase === 'tool_done' && event.tool === 'web'), { phase: 'tool_done', tool: 'web', count: 1 }, 'executor: tool_done keeps its shape for web');
+    assert(NAMES.every(name => events.filter(event => event.phase === 'tool_done' && event.tool === name && event.count === 1).length === 1), 'executor: every source reports one tool_done with its ref count');
+    const searchLine = infoLines.find(line => line.startsWith('[search] '));
+    assert(NAMES.every(name => new RegExp(`${name}=\\d+ms\\(refs=1\\)`).test(searchLine)), 'executor: the [search] timing line lists every source, web and cases included, with no status word when ok');
+
+    const plain = await executeSearchPlan({ sources: [src('slack', { priority: 'medium' })] });
+    assert.deepEqual(Object.keys(plain).sort(), NAMES, 'executor: executeSearchPlan returns only the six results');
+    assert(plain.slack.refs.length === 1 && plain.slack.priority === 'medium' && NAMES.filter(name => name !== 'slack').every(name => plain[name] === null), 'executor: executeSearchPlan keeps null for sources that did not run');
+
+    for (const [label, plan] of [
+      ['an empty plan', { sources: [] }],
+      ['a null plan', null],
+      ['a plan with no sources list', {}],
+      ['names that are not sources', { sources: [src('mysteriousSource'), src('constructor'), src('__proto__'), src('toString')] }],
+    ]) {
+      calls.length = 0;
+      const out = await executeSearchPlanDetailed(plan);
+      assert(JSON.stringify(Object.keys(out.results).sort()) === JSON.stringify(NAMES) && NAMES.every(name => out.results[name] === null && out.status[name] === 'skipped') && Object.keys(out.status).length === 6, `executor: ${label} leaves six null results, six skipped statuses and no request`);
+      assert(calls.length === 0, `executor: ${label} sends no request`);
+    }
+
+    use({});
+    const partial = await run([src('slack')]);
+    assert(partial.status.slack === 'ok' && ['kb', 'confluence', 'jira', 'web', 'cases'].every(name => partial.status[name] === 'skipped' && partial.results[name] === null), 'executor: a source that is not in the plan is skipped');
+    assert(calls.length > 0 && calls.every(call => call.url.includes('slack.com')), 'executor: sources that are not in the plan send no request');
+    assert(!events.some(event => event.tool !== 'slack'), 'executor: sources that are not in the plan send no progress event');
+
+    use({ slack: () => [], confluence: () => [], jira: () => [], kb: () => kbHits(), web: () => webHits(), cases: () => [] });
+    const empty = await run(everySource());
+    assert(NAMES.every(name => empty.status[name] === 'empty'), 'executor: a source with no refs is empty');
+    assert(empty.results.slack === null && empty.results.kb === null && empty.results.web === null && empty.results.cases === null, 'executor: a source that returns null stays null');
+    assert.deepEqual(empty.results.confluence, { text: null, refs: [], priority: 'p-confluence' }, 'executor: an empty Confluence result is still stored, as before');
+    assert.deepEqual(empty.results.jira, { text: null, refs: [], priority: 'p-jira' }, 'executor: an empty Jira result is still stored, as before');
+
+    for (const [label, failure] of [['an HTTP 500', 500], ['a thrown fetch', new Error('network down')]]) {
+      for (const name of NAMES) {
+        use({ [name]: () => failure });
+        const out = await run(everySource());
+        assert(out.status[name] === 'failed' && out.results[name] === null && NAMES.filter(other => other !== name).every(other => out.status[other] === 'ok'), `executor: ${label} from ${name} is failed, not empty, and the other sources still return`);
+      }
+    }
+    use({ slack: () => 500 });
+    await run(everySource());
+    assert(/slack=\d+ms\(refs=0 failed\)/.test(infoLines.find(line => line.startsWith('[search] '))), 'executor: the [search] line names a status that is not ok');
+
+    for (const [label, env, off] of [
+      ['no Slack token', { ...ALL_ON, SLACK_USER_TOKEN: undefined }, ['slack']],
+      ['no Atlassian email', { ...ALL_ON, ATLASSIAN_EMAIL: undefined }, ['confluence', 'jira']],
+      ['no API key', { ...ALL_ON, ANTHROPIC_API_KEY: undefined }, ['kb', 'web']],
+    ]) {
+      setEnv(env);
+      use({});
+      const out = await run(everySource());
+      assert(off.every(name => out.status[name] === 'skipped' && out.results[name] === null) && NAMES.filter(name => !off.includes(name)).every(name => out.status[name] === 'ok'), `executor: ${label} skips only the sources that need it`);
+    }
+    setEnv(ALL_ON);
+
+    for (const [label, env, options] of [
+      ['allowWeb false', {}, { allowWeb: false }],
+      ['WEB_SEARCH_ENABLED false', { WEB_SEARCH_ENABLED: 'false' }, {}],
+      ['WEB_SEARCH_ENABLED padded and upper case', { WEB_SEARCH_ENABLED: ' FALSE ' }, {}],
+    ]) {
+      setEnv({ ...ALL_ON, ...env });
+      use({});
+      const out = await run([src('web'), src('kb')], options);
+      assert(out.status.web === 'skipped' && out.results.web === null, `executor: ${label} skips web`);
+      assert(webCalls().length === 0 && gatewayCalls().length === 1 && out.status.kb === 'ok', `executor: ${label} sends no unrestricted web_search request and the help center search still goes`);
+      assert(!events.some(event => event.tool === 'web') && /web=skipped/.test(infoLines.find(line => line.startsWith('[search] '))), `executor: ${label} sends no web progress event and the [search] line says web was skipped`);
+    }
+    setEnv(ALL_ON);
+    use({});
+    const noWebSource = await run([src('kb'), src('slack')]);
+    assert(noWebSource.status.web === 'skipped' && webCalls().length === 0 && gatewayCalls().length === 1, 'executor: no web source in the plan sends no unrestricted web_search request');
+    const webOn = await run([src('web')]);
+    assert(webOn.status.web === 'ok' && webCalls().length === 1 && gatewayCalls().length === 1, 'executor: a web source with the switch on sends one unrestricted web_search request');
+
+    for (const [label, env, options] of [
+      ['CASES_ENABLED unset', { CASES_ENABLED: undefined }, {}],
+      ['CASES_ENABLED false', { CASES_ENABLED: 'false' }, {}],
+      ['no Snowflake token', { SNOWFLAKE_TOKEN: undefined }, {}],
+      ['no Snowflake warehouse', { SNOWFLAKE_WAREHOUSE: undefined }, {}],
+      ['no Snowflake role', { SNOWFLAKE_ROLE: undefined }, {}],
+      ['no Snowflake account url', { SNOWFLAKE_ACCOUNT_URL: undefined }, {}],
+      ['an account url off snowflakecomputing.com', { SNOWFLAKE_ACCOUNT_URL: 'https://evil.example.com' }, {}],
+      ['allowCases false with every setting present', {}, { allowCases: false }],
+    ]) {
+      setEnv({ ...ALL_ON, ...env });
+      use({});
+      const out = await run([src('cases'), src('slack')], options);
+      assert(out.status.cases === 'skipped' && out.results.cases === null && out.status.slack === 'ok', `executor: ${label} skips cases`);
+      assert(callsTo('snowflakecomputing.com').length === 0 && !events.some(event => event.tool === 'cases'), `executor: ${label} makes no Snowflake request and sends no cases progress event`);
+    }
+    setEnv(ALL_ON);
+    use({});
+    const casesOn = await run([src('cases')]);
+    assert(casesOn.status.cases === 'ok' && callsTo('snowflakecomputing.com').length === 1, 'executor: cases with every setting present sends one Snowflake request');
+
+    try {
+      const boom = new Error('boom');
+      const jiraStays = out => out.status.jira === 'ok' && out.results.jira.refs.length === 1;
+      for (const [label, fn, expected] of [
+        ['throws before it returns a promise', () => { throw boom; }, 'failed'],
+        ['rejects', async () => { throw boom; }, 'failed'],
+        ['returns a rejected promise', () => Promise.reject(boom), 'failed'],
+        ['reports failed and returns null', (query, { onStatus }) => { onStatus('failed'); return null; }, 'failed'],
+        ['reports skipped and returns null', (query, { onStatus }) => { onStatus('skipped'); return null; }, 'skipped'],
+        ['returns undefined', () => undefined, 'empty'],
+        ['returns a result with no refs', () => ({ text: null, refs: [] }), 'empty'],
+        ['returns a result with a ref', () => ({ text: 'x', refs: [{ url: 'https://a.example/1' }], blocks: ['x'] }), 'ok'],
+      ]) {
+        _setSourceFuncForTest('slack', fn);
+        const out = await run([src('slack'), src('jira')]);
+        assert(out.status.slack === expected && jiraStays(out), `executor: a source function that ${label} is ${expected} and the other sources still return`);
+        if (expected === 'failed') {
+          assert(out.results.slack === null && events.some(event => event.tool === 'slack' && event.phase === 'tool_done' && event.count === 0), `executor: a source function that ${label} leaves a null result and reports tool_done with count 0`);
+        }
+      }
+
+      const seen = [];
+      _setSourceFuncForTest('slack', (query, options) => { seen.push({ query, options }); return null; });
+      const pipeline = new AbortController();
+      const recorded = await run([src('slack', { query: 'one', alt_query: 'two' })], { signal: pipeline.signal });
+      assert(seen.length === 2 && seen[0].query === 'one' && seen[1].query === 'two' && recorded.status.slack === 'empty', 'executor: a different alt_query calls the source twice, primary first');
+      assert(seen.every(call => call.options.signal === pipeline.signal && typeof call.options.onStatus === 'function'), 'executor: both calls get the pipeline signal and an onStatus callback');
+      assert.deepEqual(Object.keys(seen[0].options).sort(), ['onStatus', 'signal'], 'executor: the primary call leaves deep at its default');
+      assert(seen[1].options.deep === false && Object.keys(seen[1].options).length === 3, 'executor: the alt call passes deep false');
+
+      let altRuns = 0;
+      _setSourceFuncForTest('slack', (query, options) => {
+        if (options.deep !== false) return { text: 'a', refs: [{ url: 'https://a.example/1' }], blocks: ['a'] };
+        altRuns++;
+        throw boom;
+      });
+      const altThrew = await run([src('slack', { alt_query: 'other' })]);
+      assert(altRuns === 1 && altThrew.status.slack === 'ok' && altThrew.results.slack.refs.length === 1, 'executor: an alt call that throws synchronously leaves the primary result and status alone');
+      _setSourceFuncForTest('slack', (query, options) => {
+        if (options.deep === false) return { text: 'b', refs: [{ url: 'https://a.example/2' }], blocks: ['b'] };
+        throw boom;
+      });
+      const primaryThrew = await run([src('slack', { alt_query: 'other' })]);
+      assert(primaryThrew.status.slack === 'ok' && urlsOf(primaryThrew.results.slack).join() === 'https://a.example/2', 'executor: a primary that throws with an alt that returns results is ok with the alt results');
+
+      let webOptions = null;
+      let webRuns = 0;
+      _setSourceFuncForTest('web', (query, options) => { webOptions = options; webRuns++; return null; });
+      const redaction = new AbortController();
+      await run([src('web', { query: 'zapier acme plumbing', redact: ['Acme Plumbing'], alt_query: 'something else' })], { signal: redaction.signal });
+      assert(webRuns === 1 && webOptions.signal === redaction.signal && typeof webOptions.onStatus === 'function', 'executor: web is called once, with the pipeline signal, whatever its alt_query');
+      assert.deepEqual(webOptions.redact, ['Acme Plumbing'], 'executor: the redact list on a web plan source is passed to the web search');
+      await run([src('web')]);
+      assert(webOptions.redact === undefined, 'executor: a web plan source with no redact list passes none');
+    } finally {
+      _setSourceFuncForTest('slack', searchSlackMessages);
+      _setSourceFuncForTest('web', searchWeb);
+    }
+
+    const PRIMARY = 'zapier sync';
+    const ALT = 'zap connector';
+    const primaryHits = [1, 2, 3, 4, 5, 6, 7, 8].map(n => slackHit(n));
+    const altHits = [slackHit(1), slackHit(2), ...[11, 12, 13, 14, 15, 16].map(n => slackHit(n, 'CALT'))];
+    const slackPlan = () => [src('slack', { query: PRIMARY, alt_query: ALT })];
+    const slackWorld = (primary, alt) => ({ slack: query => (query === PRIMARY ? primary : alt) });
+
+    use(slackWorld(primaryHits, altHits));
+    const merged = await run(slackPlan());
+    const mergedUrls = urlsOf(merged.results.slack);
+    assert.deepEqual(searchedFor(), [ALT, PRIMARY].sort(), 'executor: a different alt_query searches Slack twice, once for each query');
+    assert(merged.status.slack === 'ok' && merged.results.slack.priority === 'p-slack', 'executor: the merged Slack result is ok and keeps the plan priority');
+    assert(mergedUrls.length === 10 && new Set(mergedUrls).size === 10, 'executor: the merged Slack result is capped at 10 and holds each url once');
+    assert.deepEqual(mergedUrls.slice(0, 8), urlsOf({ refs: primaryHits.map(hit => ({ url: hit.permalink })) }), 'executor: the primary results come first, in their own order');
+    assert(mergedUrls[8] === slackHit(11, 'CALT').permalink && mergedUrls[9] === slackHit(12, 'CALT').permalink, 'executor: the alt results that the primary did not find follow the primary ones');
+    assert(merged.results.slack.text.includes('Slack hit 12') && !merged.results.slack.text.includes('Slack hit 13'), 'executor: the merged text holds the kept results and none of the cut ones');
+    const threadReads = callsTo('conversations.replies');
+    assert(threadReads.length === 4 && threadReads.every(call => new URL(call.url).searchParams.get('channel') === 'CPRI'), 'executor: only the primary call reads threads, the alt call runs with deep false');
+
+    for (const alt of [PRIMARY, `  ${PRIMARY}  `, '', '   ', undefined, null, 42, { text: ALT }]) {
+      use(slackWorld(primaryHits, altHits));
+      const one = await run([src('slack', { query: PRIMARY, alt_query: alt })]);
+      assert(callsTo('search.messages').length === 1 && one.results.slack.refs.length === 8, `executor: alt_query ${JSON.stringify(alt)} is no different query, so Slack is searched once`);
+    }
+    use(slackWorld(primaryHits, altHits));
+    await run([src('slack', { query: ` ${PRIMARY}`, alt_query: `${PRIMARY} ` })]);
+    assert(callsTo('search.messages').length === 1, 'executor: alt_query and query are compared with their spaces trimmed');
+
+    for (const [label, primary, alt, status, urls] of [
+      ['an alt that returns 500', primaryHits, 500, 'ok', primaryHits],
+      ['an alt that throws', primaryHits, new Error('network down'), 'ok', primaryHits],
+      ['an alt with no results', primaryHits, [], 'ok', primaryHits],
+      ['a failed primary and an alt with results', 500, altHits, 'ok', altHits],
+      ['a primary that throws and an alt with results', new Error('network down'), altHits, 'ok', altHits],
+      ['an empty primary and an alt with results', [], altHits, 'ok', altHits],
+      ['a failed primary and an empty alt', 500, [], 'failed', []],
+      ['an empty primary and a failed alt', [], 500, 'empty', []],
+      ['a failed primary and a failed alt', 500, 500, 'failed', []],
+      ['an empty primary and an empty alt', [], [], 'empty', []],
+    ]) {
+      use(slackWorld(primary, alt));
+      const out = await run(slackPlan());
+      assert(out.status.slack === status && searchedFor().length === 2, `executor: ${label} gives ${status}`);
+      assert.deepEqual(out.results.slack ? urlsOf(out.results.slack) : [], urls.map(hit => hit.permalink), `executor: ${label} keeps the results it should`);
+    }
+
+    use({ slack: query => (query === PRIMARY ? primaryHits : []) });
+    const twice = await run([src('slack', { query: PRIMARY }), src('slack', { query: 'nothing here' })]);
+    assert(twice.status.slack === 'ok' && twice.results.slack.refs.length === 8, 'executor: a later plan entry for the same source that finds nothing does not wipe an earlier result');
+
+    const controller = new AbortController();
+    controller.abort();
+    use(slackWorld(primaryHits, altHits));
+    const aborted = await run(slackPlan(), { signal: controller.signal });
+    assert(aborted.status.slack === 'failed' && aborted.results.slack === null && searchedFor().length === 2, 'executor: the pipeline signal reaches both the primary and the alt call, so an abort fails both');
+
+    use({
+      confluence: cql => (cql.includes('connector') ? [confluencePage(2), confluencePage(3)] : [confluencePage(1), confluencePage(2)]),
+      jira: jql => (jql.includes('connector') ? [jiraIssue(2), jiraIssue(3)] : [jiraIssue(1), jiraIssue(2)]),
+      cases: body => (body.includes('connector') ? caseRows('0200', '0300') : caseRows('0100', '0200')),
+    });
+    const others = await run(['confluence', 'jira', 'cases'].map(name => src(name, { query: PRIMARY, alt_query: ALT })));
+    assert(NAMES.filter(name => ['confluence', 'jira', 'cases'].includes(name)).every(name => others.status[name] === 'ok'), 'executor: Confluence, Jira and cases accept an alt_query');
+    assert(callsTo('/wiki/rest/api/search').length === 2 && callsTo('/rest/api/3/search/jql').length === 2 && callsTo('snowflakecomputing.com').length === 2, 'executor: Confluence, Jira and cases each run both queries');
+    assert.deepEqual(others.results.confluence.refs.map(ref => ref.title), ['Confluence page 1', 'Confluence page 2', 'Confluence page 3'], 'executor: Confluence merges by url, primary first');
+    assert.deepEqual(others.results.jira.refs.map(ref => ref.title.slice(0, 5)), ['INT-1', 'INT-2', 'INT-3'], 'executor: Jira merges by url, primary first');
+    assert.deepEqual(others.results.cases.refs.map(ref => ref.caseNumber), ['0100', '0200', '0300'], 'executor: cases merge by case number, primary first');
+    assert(others.results.cases.total === 3 && others.results.cases.refs.every(ref => ref.sensitive === true), 'executor: the merged cases result keeps the total and its sensitive refs');
+    assert.deepEqual([...new Set(callsTo('/wiki/rest/api/content/').map(call => call.url.match(/content\/(\d+)/)[1]))].sort(), ['1', '2'], 'executor: Confluence page bodies are read for the primary query only');
+    assert(others.results.confluence.blocks[0].includes('Body of 1') && !others.results.confluence.blocks[2].includes('Body of') && others.results.confluence.blocks[2].includes('excerpt 3'), 'executor: an alt-only Confluence page keeps its excerpt');
+    assert(others.results.jira.blocks[0].includes('Description 1') && !others.results.jira.blocks[2].includes('Description 3'), 'executor: an alt-only Jira issue carries no description');
+
+    use({});
+    const ignored = await run([
+      src('kb', { query: 'zapier', alt_query: 'payments gateway' }),
+      src('web', { query: 'zapier', alt_query: 'payments gateway' }),
+    ]);
+    assert(ignored.status.kb === 'ok' && ignored.status.web === 'ok' && gatewayCalls().length === 2 && webCalls().length === 1, 'executor: help center and web run once each whatever their alt_query');
+    assert(gatewayCalls().every(call => !call.init.body.includes('payments')), 'executor: an alt_query on help center or web is never searched');
+
+    use({});
+    await run([src('web', { query: 'zapier acme plumbing webhook', redact: ['Acme Plumbing'] })]);
+    assert(JSON.parse(webCalls()[0].init.body).messages[0].content === 'zapier webhook', 'executor: the redact list on a web plan source reaches the search, which removes it from the query');
+
+    assert.deepEqual(Object.keys(SOURCE_LABELS), ['slack', 'confluence', 'jira', 'kb', 'web', 'cases'], 'coverage: source labels are in display order');
+    assert.deepEqual(SOURCE_LABELS, { slack: 'Slack', confluence: 'Confluence', jira: 'Jira', kb: 'Help center', web: 'Open web', cases: 'Past cases' }, 'coverage: source labels');
+    assert.deepEqual(SOURCE_SCOPES, {
+      slack: 'public channels only',
+      confluence: 'Internal Product Documentation space only',
+      jira: 'Jira issues',
+      kb: 'help.servicetitan.com',
+      web: 'open web, up to 3 searches',
+      cases: 'support cases since January 2024',
+    }, 'coverage: source scopes');
+
+    const rows = describeCoverage(
+      { slack: 'ok', confluence: 'empty', jira: 'failed', kb: 'ok', web: 'skipped', cases: 'ok' },
+      { slack: { refs: [{}, {}] }, confluence: null, jira: null, kb: { refs: [{}] }, web: null, cases: { refs: [{}, {}, {}], total: 12 } },
+    );
+    assert.deepEqual(rows, [
+      { source: 'slack', label: 'Slack', status: 'ok', count: 2, scope: 'public channels only' },
+      { source: 'confluence', label: 'Confluence', status: 'empty', count: 0, scope: 'Internal Product Documentation space only' },
+      { source: 'jira', label: 'Jira', status: 'failed', count: 0, scope: 'Jira issues' },
+      { source: 'kb', label: 'Help center', status: 'ok', count: 1, scope: 'help.servicetitan.com' },
+      { source: 'web', label: 'Open web', status: 'skipped', count: 0, scope: 'open web, up to 3 searches' },
+      { source: 'cases', label: 'Past cases', status: 'ok', count: 3, scope: 'support cases since January 2024', total: 12 },
+    ], 'coverage: describeCoverage gives six rows in label order with counts, scopes and the cases total');
+    const bare = describeCoverage({}, { cases: { refs: [{}] } });
+    assert(bare.length === 6 && bare.every(row => row.status === 'skipped') && bare.every(row => !('total' in row)) && bare.find(row => row.source === 'cases').count === 1, 'coverage: a status that is missing reads as skipped and a cases result with no total gives no total');
+    assert(describeCoverage(undefined, undefined).every(row => row.status === 'skipped' && row.count === 0), 'coverage: no status map and no results give six skipped rows');
+    assert(describeCoverage(full.status, full.results).every(row => row.status === 'ok' && row.count === 1), 'coverage: the rows describe a real executor outcome');
+
+    assert(coverageLine({ slack: 'ok', confluence: 'ok', jira: 'ok', kb: 'ok', web: 'ok', cases: 'ok' }) === null, 'coverage: no failure gives no line');
+    assert(coverageLine({ slack: 'empty', jira: 'empty', kb: 'skipped', web: 'skipped' }) === null && coverageLine({}) === null && coverageLine(undefined) === null, 'coverage: empty and skipped sources alone give no line');
+    const both = coverageLine({ jira: 'failed', slack: 'failed', kb: 'ok', cases: 'empty' });
+    assert(both.startsWith('⚠️') && both.includes('Slack') && both.includes('Jira') && !both.includes('Help center') && !both.includes('Past cases'), 'coverage: the line starts with the warning sign and names each failed source by its label');
+    assert(both.indexOf('Slack') < both.indexOf('Jira') && !both.includes('\n') && both.includes('may be missing something from them'), 'coverage: the failed sources are listed in label order on one line that says the answer may be missing something');
+    const one = coverageLine({ kb: 'failed', slack: 'ok' });
+    assert(one.startsWith('⚠️') && one.includes('Help center') && one.includes('may be missing something from it') && !one.includes('Slack'), 'coverage: one failed source is named, and the line says it, not them');
+    assert(coverageLine(full.status) === null && coverageLine({ ...full.status, web: 'failed' }).includes('Open web'), 'coverage: the line follows the executor status');
+
+    const covered = ensureSourceCoverage({ sources: [] }, 'q');
+    assert.deepEqual(covered.sources.map(source => source.name).sort(), ['confluence', 'jira', 'kb', 'slack'], 'coverage: ensureSourceCoverage adds exactly confluence, jira, slack and kb to an empty plan');
+    const keepsExtras = ensureSourceCoverage({ sources: [{ name: 'web', priority: 'low', query: 'w', redact: ['Acme'] }, { name: 'cases', priority: 'low', query: 'c', alt_query: 'd' }] }, 'q');
+    assert.deepEqual(keepsExtras.sources.map(source => source.name).sort(), ['cases', 'confluence', 'jira', 'kb', 'slack', 'web'], 'coverage: ensureSourceCoverage keeps web and cases and never adds them');
+    assert(keepsExtras.sources.find(source => source.name === 'cases').alt_query === 'd' && keepsExtras.sources.find(source => source.name === 'web').redact[0] === 'Acme', 'coverage: ensureSourceCoverage keeps alt_query and redact on the sources it was given');
+  } finally {
+    globalThis.fetch = realFetch;
+    console.warn = realWarn;
+    console.info = realInfo;
+    setEnv(savedEnv);
+  }
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

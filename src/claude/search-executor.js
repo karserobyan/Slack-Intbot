@@ -1,6 +1,9 @@
 import { searchKnowledgeBase } from './kb-search.js';
 import { searchConfluence, searchJira } from './atlassian-search.js';
 import { searchSlackMessages } from '../slack/search-client.js';
+import { searchWeb, webSearchEnabled } from './web-search.js';
+import { searchCases, casesEnabled } from './cases-search.js';
+import { mergeSearchResults, SOURCE_CAPS } from './research.js';
 
 const REQUIRED_SOURCES = ['confluence', 'jira', 'slack', 'kb'];
 
@@ -32,50 +35,100 @@ const SOURCE_FUNCS = {
   confluence: searchConfluence,
   jira: searchJira,
   slack: searchSlackMessages,
+  web: searchWeb,
+  cases: searchCases,
 };
 
+const ALT_QUERY_SOURCES = new Set(['slack', 'confluence', 'jira', 'cases']);
+
+export function _setSourceFuncForTest(name, fn) {
+  SOURCE_FUNCS[name] = fn;
+}
+
+const refCount = (result) => result?.refs?.length ?? 0;
+
+function hasAltQuery(source) {
+  return ALT_QUERY_SOURCES.has(source.name)
+    && typeof source.alt_query === 'string'
+    && source.alt_query.trim() !== ''
+    && source.alt_query.trim() !== String(source.query ?? '').trim();
+}
+
+// `call` runs inside the try so a throw before any promise exists is a failure like any other.
+async function attempt(call) {
+  let reported = null;
+  try {
+    const value = await call((status) => { reported = status; });
+    return { value: value ?? null, reported };
+  } catch {
+    return { value: null, reported: 'failed' };
+  }
+}
+
+async function runSource(source, fn, signal) {
+  const primary = attempt((onStatus) => fn(source.query, {
+    signal,
+    onStatus,
+    ...(source.name === 'web' && { redact: source.redact }),
+  }));
+  const alt = hasAltQuery(source)
+    ? attempt((onStatus) => fn(source.alt_query, { signal, deep: false, onStatus }))
+    : null;
+  const [first, second] = await Promise.all([primary, alt]);
+
+  const value = second?.value
+    ? mergeSearchResults(first.value, second.value, { cap: SOURCE_CAPS[source.name] })
+    : first.value;
+  let status = first.reported ?? (refCount(first.value) > 0 ? 'ok' : 'empty');
+  if (status !== 'ok' && refCount(second?.value) > 0 && refCount(value) > 0) status = 'ok';
+  return { value, status };
+}
+
 /**
- * Runs every source in the plan in parallel. Returns a map keyed by source name
- * with `{ ...result, priority }` for sources that returned data, `null` for
- * sources that were absent from the plan, errored, or returned no results.
- *
- * @param {{ sources: Array<{ name: string, priority: string, query: string }> } | null} plan
- * @returns {Promise<Record<'kb'|'confluence'|'jira'|'slack', object|null>>}
+ * Runs every source in the plan in parallel. `results[name]` is `{ ...result, priority }` when the
+ * source returned anything (an empty Confluence or Jira result included), else null. `status[name]`
+ * is 'ok' (at least one ref), 'empty', 'failed' (the function said so, threw or rejected) or
+ * 'skipped' (not in the plan, switched off, or not configured); a switched-off web or cases is never
+ * called, so no request leaves. A different `alt_query` (slack, confluence, jira, cases) is also
+ * searched, without deep reads, and merged after the primary results; only the primary call sets
+ * the status, except that an alt that found results makes a failed, empty or skipped primary ok.
  */
-export async function executeSearchPlan(plan, { onProgress, signal } = {}) {
-  const sources = plan?.sources ?? [];
+export async function executeSearchPlanDetailed(plan, { onProgress, signal, allowWeb = true, allowCases = true } = {}) {
+  const switchedOff = (name) => (name === 'web' && !(allowWeb && webSearchEnabled()))
+    || (name === 'cases' && !(allowCases && casesEnabled()));
 
   // Per-source timing: search1 dominates pipeline latency, so log which source
-  // is slow (kb vs confluence vs jira vs slack) instead of one opaque aggregate.
+  // is slow (kb vs confluence vs jira vs slack vs web) instead of one opaque aggregate.
   const timings = [];
 
-  const tasks = sources.map(s => {
-    const fn = SOURCE_FUNCS[s.name];
-    if (!fn) return Promise.resolve({ name: s.name, value: null });
+  const outcomes = await Promise.all((plan?.sources ?? []).map(async (source) => {
+    if (!Object.hasOwn(SOURCE_FUNCS, source.name)) return null;
+    if (switchedOff(source.name)) {
+      timings.push(`${source.name}=skipped`);
+      return { source, value: null, status: 'skipped' };
+    }
     const t0 = Date.now();
-    onProgress?.({ phase: 'tool_start', tool: s.name });
-    return Promise.resolve(fn(s.query, { signal }))
-      .then(v => {
-        timings.push(`${s.name}=${Date.now() - t0}ms(refs=${v?.refs?.length ?? 0})`);
-        onProgress?.({ phase: 'tool_done', tool: s.name, count: v?.refs?.length ?? null });
-        return { name: s.name, value: v, priority: s.priority };
-      })
-      .catch(() => {
-        timings.push(`${s.name}=${Date.now() - t0}ms(err)`);
-        onProgress?.({ phase: 'tool_done', tool: s.name, count: 0 });
-        return { name: s.name, value: null };
-      });
-  });
-
-  const settled = await Promise.allSettled(tasks);
+    onProgress?.({ phase: 'tool_start', tool: source.name });
+    const { value, status } = await runSource(source, SOURCE_FUNCS[source.name], signal);
+    timings.push(`${source.name}=${Date.now() - t0}ms(refs=${refCount(value)}${status === 'ok' ? '' : ` ${status}`})`);
+    onProgress?.({ phase: 'tool_done', tool: source.name, count: refCount(value) });
+    return { source, value, status };
+  }));
 
   if (timings.length > 0) console.info(`[search] ${timings.join(' ')}`);
 
-  const result = { kb: null, confluence: null, jira: null, slack: null };
-  for (const r of settled) {
-    if (r.status === 'fulfilled' && r.value?.value) {
-      result[r.value.name] = { ...r.value.value, priority: r.value.priority };
-    }
+  const results = { kb: null, confluence: null, jira: null, slack: null, web: null, cases: null };
+  const status = { kb: 'skipped', confluence: 'skipped', jira: 'skipped', slack: 'skipped', web: 'skipped', cases: 'skipped' };
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    const { source, value } = outcome;
+    if (!value && results[source.name]) continue;
+    results[source.name] = value ? { ...value, priority: source.priority } : null;
+    status[source.name] = outcome.status;
   }
-  return result;
+  return { results, status };
+}
+
+export async function executeSearchPlan(plan, options) {
+  return (await executeSearchPlanDetailed(plan, options)).results;
 }
