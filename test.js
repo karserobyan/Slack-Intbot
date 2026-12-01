@@ -6205,6 +6205,87 @@ for (const view of [stepsModal, draftModal, expiredModal, bareSteps, bareDraft, 
   assert(view.title.text.length <= 24, `modal title "${view.title.text}" is at most 24 characters`);
 }
 
+import {
+  FRESH_DAYS, OLD_DAYS, toIsoDate, bandOf, sortByBand, todayIso, shortDate, assessFreshness, freshnessLine,
+} from './src/claude/freshness.js';
+
+console.log('\n🔹 deep research: freshness core');
+{
+  const now = new Date('2026-12-01T00:00:00Z');
+
+  assert(FRESH_DAYS === 365 && OLD_DAYS === 730, 'age band limits are 365 and 730 days');
+
+  assert(toIsoDate('1700000000.000100') === '2023-11-14', 'slack ts string');
+  assert(toIsoDate(1700000000) === '2023-11-14', 'seconds number');
+  assert(toIsoDate('1700000000') === '2023-11-14', 'seconds as an integer string');
+  assert(toIsoDate(1700000000000) === '2023-11-14', 'milliseconds number');
+  assert(toIsoDate('2026-10-15T02:27:21Z') === '2026-10-15' && toIsoDate('2026-10-15T02:27:21.000+0000') === '2026-10-15', 'iso forms');
+  assert(toIsoDate('2026-10-15') === '2026-10-15', 'date-only iso');
+  assert(toIsoDate('2026-10-15T23:30:00-05:00') === '2026-10-16', 'an offset is converted to the UTC date');
+  assert(toIsoDate('2026-10-15T02:27:21') === '2026-10-15' && toIsoDate('2026-10-15T23:30:00') === '2026-10-15', 'a zone-less iso datetime is read as UTC');
+  assert(toIsoDate('June 26, 2026') === '2026-06-26', 'page_age text');
+  assert(toIsoDate('Jan 1, 2026') === '2026-01-01', 'page_age text near a year boundary');
+  assert(toIsoDate('  2026-10-15  ') === '2026-10-15', 'surrounding whitespace is ignored');
+  for (const bad of [null, undefined, '', '   ', 'abc', NaN, Infinity, -Infinity, '1999-01-01', {}, [], true, '2026-13-45', 1e20, '1e20', -1700000000, 0, '0', '9999999999999999999999', '+275760-09-13T00:00:00Z']) {
+    assert(toIsoDate(bad) === null, `bad date ${String(bad)} gives null`);
+  }
+  assert(toIsoDate('2000-01-01') === '2000-01-01', 'year 2000 is the earliest accepted');
+
+  assert(bandOf('2026-06-01', now) === 'fresh' && bandOf('2025-06-01', now) === 'aging' && bandOf('2024-01-01', now) === 'old', 'bands');
+  assert(bandOf(null, now) === 'aging' && bandOf('2027-05-01', now) === 'fresh', 'undated is aging, future is fresh');
+  assert(bandOf(undefined, now) === 'aging' && bandOf('', now) === 'aging' && bandOf('not a date', now) === 'aging', 'a missing or malformed date is aging, not old');
+  assert(bandOf('2025-12-01', now) === 'fresh' && bandOf('2025-11-30', now) === 'aging', 'exactly 365 days is fresh, 366 is aging');
+  assert(bandOf('2024-12-01', now) === 'aging' && bandOf('2024-11-30', now) === 'old', 'exactly 730 days is aging, 731 is old');
+  assert(bandOf('2025-12-01', new Date('2026-12-01T23:59:00Z')) === 'fresh', 'the time of day does not move a date across a band');
+  assert(['fresh', 'aging', 'old'].includes(bandOf('2026-06-01')), 'now defaults to the current time');
+
+  const items = [
+    { id: 'old1', date: '2020-01-01' },
+    { id: 'aging1', date: '2025-06-01' },
+    { id: 'fresh1', date: '2026-06-01' },
+    { id: 'undated1' },
+    { id: 'fresh2', date: '2026-10-01' },
+    { id: 'old2', date: '2022-01-01' },
+    { id: 'aging2', date: null },
+    { id: 'future1', date: '2027-05-01' },
+  ];
+  const snapshot = JSON.stringify(items);
+  const sorted = sortByBand(items, now);
+  assert(sorted.map(i => i.id).join(',') === 'fresh1,fresh2,future1,aging1,undated1,aging2,old1,old2', 'sortByBand: fresh, then aging and undated, then old, keeping relevance order inside a band');
+  assert(JSON.stringify(items) === snapshot && sorted !== items, 'sortByBand returns a new array and does not mutate its input');
+  assert(sortByBand([], now).length === 0, 'sortByBand of an empty list is empty');
+
+  assert(todayIso(now) === '2026-12-01' && todayIso(new Date('2026-12-01T23:59:59Z')) === '2026-12-01', 'todayIso is the UTC date');
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(todayIso()), 'todayIso defaults to the current time');
+  assert(shortDate('2023-03-05') === 'Mar 2023' && shortDate('2026-12-31') === 'Dec 2026', 'shortDate is month and year');
+  assert(shortDate(null) === '' && shortDate(undefined) === '' && shortDate('') === '' && shortDate('garbage') === '', 'shortDate is empty for a missing or malformed date');
+
+  assert.deepEqual(assessFreshness([], now), { newest: null, level: 'ok', dated: 0, undated: 0 }, 'assessFreshness: no refs is ok');
+  assert.deepEqual(assessFreshness([{ date: '2026-10-01' }], now), { newest: '2026-10-01', level: 'ok', dated: 1, undated: 0 }, 'assessFreshness: a recent ref is ok');
+  assert.deepEqual(assessFreshness([{ date: '2025-09-01' }], now), { newest: '2025-09-01', level: 'old', dated: 1, undated: 0 }, 'assessFreshness: over 365 days is old');
+  assert.deepEqual(assessFreshness([{ date: '2023-03-05' }, {}], now), { newest: '2023-03-05', level: 'very-old', dated: 1, undated: 1 }, 'assessFreshness: over 730 days is very-old and counts undated refs');
+  assert.deepEqual(assessFreshness([{}, { date: null }], now), { newest: null, level: 'ok', dated: 0, undated: 2 }, 'assessFreshness: nothing dated is ok, never a warning');
+  assert(assessFreshness([{ date: '2020-01-01' }, { date: '2026-11-01' }, { date: '2021-01-01' }], now).level === 'ok', 'assessFreshness: the newest ref decides, not the oldest');
+  assert(assessFreshness([{ date: '2025-12-01' }], now).level === 'ok' && assessFreshness([{ date: '2025-11-30' }], now).level === 'old', 'assessFreshness: 365 days is ok, 366 is old');
+  assert(assessFreshness([{ date: '2024-12-01' }], now).level === 'old' && assessFreshness([{ date: '2024-11-30' }], now).level === 'very-old', 'assessFreshness: 730 days is old, 731 is very-old');
+  assert(assessFreshness([{ date: '2027-05-01' }], now).level === 'ok', 'assessFreshness: a future date counts as fresh');
+  assert.deepEqual(assessFreshness([{ date: 'not a date' }, { date: '' }, { date: 5 }, { date: {} }], now), { newest: null, level: 'ok', dated: 0, undated: 4 }, 'assessFreshness: a malformed date is undated, not old and not a crash');
+  assert.deepEqual(assessFreshness([{ date: 'not a date' }, { date: '2023-03-05' }], now), { newest: '2023-03-05', level: 'very-old', dated: 1, undated: 1 }, 'assessFreshness: a malformed date beside a real one is undated');
+
+  const oldLine = freshnessLine({ newest: '2023-03-05', level: 'old', dated: 1, undated: 1 });
+  const veryOldLine = freshnessLine({ newest: '2023-03-05', level: 'very-old', dated: 1, undated: 1 });
+  assert(freshnessLine({ newest: '2026-10-01', level: 'ok', dated: 1, undated: 0 }) === null, 'freshnessLine is null when ok');
+  assert(freshnessLine(undefined) === null && freshnessLine(null) === null, 'freshnessLine is null when there is no assessment');
+  assert(veryOldLine.startsWith('⚠️') && veryOldLine.includes('Mar 2023') && veryOldLine.includes('1'), 'very-old line starts with the warning sign, names the month and counts undated refs');
+  assert(oldLine.startsWith('⚠️') && oldLine.includes('Mar 2023') && oldLine.includes('1'), 'old line starts with the warning sign, names the month and counts undated refs');
+  assert(veryOldLine !== oldLine, 'the very-old wording differs from the old wording');
+  const oldNoUndated = freshnessLine({ newest: '2025-09-01', level: 'old', dated: 2, undated: 0 });
+  assert(oldNoUndated.includes('Sep 2025') && !/no date/.test(oldNoUndated), 'no undated mention when every ref is dated');
+  assert(/2 others have no date/.test(freshnessLine({ newest: '2025-09-01', level: 'old', dated: 1, undated: 2 })), 'undated count is spelled out');
+  assert(/1 other has no date/.test(freshnessLine({ newest: '2025-09-01', level: 'old', dated: 1, undated: 1 })), 'a single undated ref reads naturally');
+  assert(!/[<>&@]/.test(veryOldLine + oldLine + oldNoUndated), 'the warning lines carry no Slack control characters');
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────
