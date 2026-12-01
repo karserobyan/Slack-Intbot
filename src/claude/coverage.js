@@ -30,6 +30,22 @@ export function describeCoverage(status, searchResults) {
   });
 }
 
+const listOf = value => (Array.isArray(value) ? value : []);
+
+// Runs before mergeFoundRefs, so web-only and cases-only judge what the Resolver cited, not everything found.
+export function applyEvidenceCaps(answer) {
+  if (answer.confidence !== 'high') return answer;
+  const internal = listOf(answer.slack_refs).length + listOf(answer.atlassian_refs).length + listOf(answer.kb_refs).length;
+  const web = listOf(answer.web_refs).length;
+  const cases = listOf(answer.case_refs).length;
+  const stale = Boolean(answer._freshness) && answer._freshness.level !== 'ok';
+  const failed = listOf(answer._coverage).some(row => row?.status === 'failed');
+  const webOnly = web > 0 && internal + cases === 0;
+  const casesOnly = cases > 0 && internal + web === 0;
+  if (stale || failed || webOnly || casesOnly) answer.confidence = 'medium';
+  return answer;
+}
+
 export function coverageLine(status) {
   const failed = Object.entries(SOURCE_LABELS)
     .filter(([source]) => status?.[source] === 'failed')

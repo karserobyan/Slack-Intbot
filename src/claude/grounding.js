@@ -1,3 +1,5 @@
+import { SOURCE_LABELS, SOURCE_SCOPES } from './coverage.js';
+
 export const UNGROUNDED_DIAGNOSIS = 'Root cause unclear — no direct match found. Escalate for investigation.';
 export const UNGROUNDED_STEP = "I searched but couldn't find specific information about this integration or issue. Hand it to the channel that owns this kind of issue.";
 
@@ -48,18 +50,32 @@ function hedges(text) {
   return /\b(likely|probably)\b|may be|could be/i.test(String(text ?? ''));
 }
 
-export function evidenceWords(searchResults, teamKnowledge, threadHistory = []) {
-  const chunks = [COMMON_KNOWLEDGE];
+const EVIDENCE_SOURCES = ['kb', 'confluence', 'jira', 'slack', 'web', 'cases'];
+
+// Lets a "searched X, Y and Z and found nothing" diagnosis survive: it is a statement about coverage, not a claim.
+const COVERAGE_VOCABULARY = [
+  ...Object.values(SOURCE_LABELS),
+  ...Object.values(SOURCE_SCOPES),
+  'searched checked found nothing results source sources status could not empty failed skipped covers search cases past support web public channels documentation',
+].join(' ');
+
+export function evidenceWords(searchResults, teamKnowledge, threadHistory = [], extra = {}) {
+  const chunks = [COMMON_KNOWLEDGE, COVERAGE_VOCABULARY];
   if (teamKnowledge) chunks.push(teamKnowledge);
   for (const turn of threadHistory ?? []) chunks.push(turn?.content);
-  for (const key of ['kb', 'confluence', 'jira', 'slack']) {
+  let foundAny = false;
+  for (const key of EVIDENCE_SOURCES) {
     const block = searchResults?.[key];
     if (!block) continue;
-    if (block.text) chunks.push(block.text);
+    chunks.push(block.text, block.header);
     for (const ref of block.refs ?? []) {
-      chunks.push(ref?.title, ref?.excerpt, ref?.snippet);
+      if (!ref) continue;
+      foundAny = true;
+      chunks.push(ref.title, ref.excerpt, ref.snippet, ref.component, ref.subcomponent, ref.status);
     }
   }
+  // Only when nothing was found: a nothing-found answer restates the question, and there is no evidence to weaken.
+  if (!foundAny) chunks.push(extra?.question);
   return new Set(words(chunks.filter(Boolean).join('\n')));
 }
 

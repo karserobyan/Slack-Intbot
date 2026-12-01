@@ -9059,6 +9059,568 @@ console.log('\n🔹 deep research: resolver and reply');
   }
 }
 
+console.log('\n🔹 deep research: pipeline assembly');
+{
+  const pipelineModule = await import('./src/claude/pipeline.js');
+  const coverageModule = await import('./src/claude/coverage.js');
+  const mentionModule = await import('./src/handlers/mention.js');
+  const { attachCitedDates, mergeRoundStatus } = pipelineModule;
+  const { applyEvidenceCaps } = coverageModule;
+  const { isCacheable } = mentionModule;
+  const realFetch = globalThis.fetch;
+  const realNow = Date.now;
+  const realWarn = console.warn;
+  const realInfo = console.info;
+  const ENV_NAMES = ['ANTHROPIC_API_KEY', 'SLACK_USER_TOKEN', 'SLACK_BOT_TOKEN', 'ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN', 'WEB_SEARCH_ENABLED', 'CASES_ENABLED', 'SNOWFLAKE_ACCOUNT_URL', 'SNOWFLAKE_TOKEN', 'SNOWFLAKE_WAREHOUSE', 'SNOWFLAKE_ROLE', 'CACHE_MIN_MS', 'QUALITY_LAYER_ENABLED', 'AUTO_ANSWER_TARGET_CHANNEL', 'AUTO_ANSWER_SOURCE_CHANNEL'];
+  const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
+  const setEnv = (values) => {
+    for (const name of ENV_NAMES) {
+      if (values[name] === undefined) delete process.env[name];
+      else process.env[name] = values[name];
+    }
+  };
+  const CASES_ON = {
+    CASES_ENABLED: 'true',
+    SNOWFLAKE_ACCOUNT_URL: 'https://test-acct.snowflakecomputing.com',
+    SNOWFLAKE_TOKEN: 'pat-FAKE-TOKEN-for-tests',
+    SNOWFLAKE_WAREHOUSE: 'TEST_WH',
+    SNOWFLAKE_ROLE: 'TEST_ROLE',
+  };
+  const BASE_ENV = { ANTHROPIC_API_KEY: 'test-key', ...CASES_ON };
+  const REAL_SOURCES = { kb: searchKnowledgeBase, confluence: searchConfluence, jira: searchJira, slack: searchSlackMessages, web: searchWeb, cases: searchCases };
+  const NAMES = Object.keys(REAL_SOURCES);
+  const restoreSources = () => { for (const [name, fn] of Object.entries(REAL_SOURCES)) _setSourceFuncForTest(name, fn); };
+  const daysAgo = n => new Date(realNow() - n * 86_400_000).toISOString().slice(0, 10);
+  const RECENT = daysAgo(10);
+
+  const section = async (label, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      assert(false, `assembly: ${label} ran without throwing (${err?.message})`);
+    }
+  };
+
+  const refOf = {
+    slack: (n, date = RECENT, title = `Zapier slack thread ${n}`) => ({ url: `https://acme.slack.com/archives/C1/p${n}`, channel: '#ask-integrations', title, is_private: false, date }),
+    confluence: (n, date = RECENT, title = `Zapier confluence page ${n}`) => ({ type: 'confluence', url: `https://servicetitan.atlassian.net/wiki/spaces/IPD/pages/${n}`, title, date }),
+    jira: (n, date = RECENT, title = `Zapier jira issue ${n}`) => ({ type: 'jira', url: `https://servicetitan.atlassian.net/browse/INT-${n}`, title, date }),
+    kb: (n, date = RECENT, title = `Zapier help article ${n}`) => ({ url: `https://help.servicetitan.com/hc/articles/${n}`, title, snippet: `snippet ${n}`, date }),
+    web: (n, date = RECENT, title = `Zapier community post ${n}`) => ({ type: 'web', url: `https://community.example.org/p${n}`, title, host: 'community.example.org', date }),
+    cases: (n, date = RECENT, title = `Zapier case ${n}`) => ({ type: 'case', caseNumber: `0100000${n}`, title, component: 'Integrations', subcomponent: 'Zapier', status: 'Closed', date, jiraKey: null, sensitive: true }),
+  };
+  const resultOf = (refs, blocks = refs.map(ref => ref.title)) => ({ text: blocks.join('\n\n'), refs, blocks });
+  const returns = (...refs) => () => resultOf(refs);
+  const fails = () => (query, { onStatus }) => { onStatus('failed'); return null; };
+
+  const sourceCalls = [];
+  const install = (impls = {}) => {
+    sourceCalls.length = 0;
+    for (const name of NAMES) {
+      const impl = impls[name] ?? (() => null);
+      _setSourceFuncForTest(name, (query, options) => {
+        sourceCalls.push({ name, query, options });
+        return impl(query, options);
+      });
+    }
+  };
+
+  const llmBodies = [];
+  let llmQueue = [];
+  const unrestrictedWeb = [];
+  const snowflake = [];
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const mockFetch = async (url, init = {}) => {
+    const target = String(url);
+    if (target.includes('snowflakecomputing.com')) {
+      snowflake.push(target);
+      return json({}, 500);
+    }
+    if (target.includes('truefoundry.cloud')) {
+      const body = JSON.parse(init.body);
+      if (Array.isArray(body.tools) && body.tools.length) {
+        if (!body.tools[0].allowed_domains) unrestrictedWeb.push(body);
+        return emptyHelpCenterResponse();
+      }
+      llmBodies.push(body);
+      const next = llmQueue.shift();
+      if (next === undefined) throw new Error('no model response queued');
+      return typeof next === 'function' ? next(body) : anthropicMock(next);
+    }
+    return json({ ok: true, results: [], items: [], issues: [], messages: { matches: [] }, channels: [] });
+  };
+  const contents = () => llmBodies.map(body => String(body.messages?.[0]?.content ?? ''));
+  const evaluatorBody = () => contents().find(text => text.includes('Round 1 results:')) ?? '';
+  const resolverBodies = () => contents().filter(text => text.startsWith('Today:') && !text.includes('Round 1 results:'));
+  const replyBody = () => contents().find(text => text.startsWith('Issue: ')) ?? '';
+
+  const interp = ({ sources = [{ name: 'slack', priority: 'high', query: 'zapier sync' }], tenant = null, customer = false, confidence = 'high', cleaned = 'zapier sync stopped' } = {}) => JSON.stringify({
+    cleaned_question: cleaned,
+    intent: 'troubleshooting',
+    entities: { integration: 'Zapier', error_code: null, tenant_id: tenant, customer_mentioned: customer, symptom: 'sync stopped' },
+    question_confidence: confidence,
+    clarifying_question: confidence === 'low' ? 'Which one?' : null,
+    search_plan: confidence === 'low' ? null : { sources, rationale: 'r' },
+  });
+  const evaluator = (refined = null) => JSON.stringify(refined
+    ? { sufficient: false, rationale: 'miss', refined_plan: { sources: refined } }
+    : { sufficient: true, rationale: 'ok', refined_plan: null });
+  const GROUNDED = 'Zapier API access is disabled on the backend for the tenant.';
+  const resolver = (over = {}) => JSON.stringify({
+    issue_title: 'Zapier sync',
+    integration_type: 'Zapier',
+    confidence: 'high',
+    diagnosis: GROUNDED,
+    steps: [{ num: 1, title: 'Enable API access', detail: 'Enable Zapier API access on the backend for the tenant.', tag: 'backend' }],
+    involvement: { needed: false, who: null, reason: null, channel: null },
+    slack_refs: [],
+    atlassian_refs: [],
+    kb_refs: [],
+    sources_used: ['slack'],
+    ...over,
+  });
+
+  let clock = realNow();
+  const run = async ({ llm, sources = {}, options = {}, query = 'Zapier sync stopped for the tenant', realSources = false }) => {
+    if (realSources) restoreSources();
+    else install(sources);
+    llmQueue = [...llm];
+    llmBodies.length = 0;
+    unrestrictedWeb.length = 0;
+    snowflake.length = 0;
+    return runPipeline({ rawQuery: query, ...options });
+  };
+  const r2 = (name) => ({ name, priority: 'high', query: 'r2' });
+  const round2Names = () => sourceCalls.filter(call => call.query === 'r2').map(call => call.name);
+
+  const infoLines = [];
+  const warned = [];
+  try {
+    setEnv(BASE_ENV);
+    globalThis.fetch = mockFetch;
+    console.info = (...args) => infoLines.push(args.map(String).join(' '));
+    console.warn = (...args) => warned.push(args.map(String).join(' '));
+
+    await section('round-2 status table', () => {
+      const STATES = ['ok', 'empty', 'failed', 'skipped'];
+      const expected = {
+        ok: { ok: 'ok', empty: 'ok', failed: 'ok', skipped: 'ok' },
+        empty: { ok: 'ok', empty: 'empty', failed: 'failed', skipped: 'empty' },
+        failed: { ok: 'ok', empty: 'empty', failed: 'failed', skipped: 'failed' },
+        skipped: { ok: 'ok', empty: 'empty', failed: 'failed', skipped: 'skipped' },
+      };
+      for (const first of STATES) {
+        for (const second of STATES) {
+          assert(mergeRoundStatus(first, second) === expected[first][second], `assembly: round 1 ${first} then round 2 ${second} is ${expected[first][second]}`);
+        }
+      }
+    });
+
+    await section('round 2 runs at most three sources', async () => {
+      await run({ llm: [interp(), evaluator([r2('slack'), r2('jira'), r2('confluence'), r2('kb')]), resolver()] });
+      assert.deepEqual(round2Names().sort(), ['confluence', 'jira', 'slack'], 'assembly: a four-source refined plan runs only its first three sources in round 2');
+    });
+
+    await section('round 2 drops web, unknown and duplicate entries', async () => {
+      await run({
+        llm: [interp(), evaluator([r2('web'), { name: 'bogus', priority: 'high', query: 'r2' }, r2('slack'), r2('slack'), r2('jira'), r2('kb'), r2('confluence')]), resolver()],
+        sources: { web: returns(refOf.web(1)) },
+      });
+      assert.deepEqual(round2Names(), ['slack', 'jira', 'kb'], 'assembly: round 2 skips web, an unknown name and a duplicate, and keeps the first three valid sources');
+      assert(!sourceCalls.some(call => call.name === 'web'), 'assembly: a web entry in refined_plan never runs');
+    });
+
+    await section('refined plan with only web', async () => {
+      infoLines.length = 0;
+      await run({ llm: [interp(), evaluator([r2('web')]), resolver()] });
+      assert(round2Names().length === 0 && !sourceCalls.some(call => call.name === 'web'), 'assembly: a refined plan with only web runs no round 2');
+      assert(infoLines.some(line => line.startsWith('[pipeline] ok refined=false') && !line.includes('search2=')), 'assembly: the log says refined=false when round 2 did not run');
+    });
+
+    await section('round-2 time gate', async () => {
+      try {
+        const base = realNow();
+        clock = base;
+        Date.now = () => clock;
+        infoLines.length = 0;
+        await run({
+          llm: [interp(), (body) => { clock = base + 26_000; return anthropicMock(evaluator([r2('slack')])); }, resolver()],
+        });
+        assert(round2Names().length === 0, 'assembly: 26 s after the start, round 2 does not run although the Evaluator asked');
+        assert(infoLines.some(line => line.startsWith('[pipeline] ok refined=false')), 'assembly: a skipped round 2 logs refined=false');
+
+        clock = base;
+        infoLines.length = 0;
+        const answer = await run({
+          llm: [interp(), () => { clock = base + 24_000; return anthropicMock(evaluator([r2('slack')])); }, resolver()],
+          sources: { slack: (query) => (query === 'r2' ? resultOf([refOf.slack(2)]) : resultOf([refOf.slack(1)])) },
+        });
+        assert.deepEqual(round2Names(), ['slack'], 'assembly: 24 s after the start, round 2 runs');
+        const urls = answer.slack_refs.map(ref => ref.url);
+        assert(urls.includes(refOf.slack(1).url) && urls.includes(refOf.slack(2).url), 'assembly: round-2 results merge with round 1 and round-1 refs are kept');
+        const body = resolverBodies()[0] ?? '';
+        assert(body.includes('Zapier slack thread 1') && body.includes('Zapier slack thread 2'), 'assembly: the Resolver sees round-1 and round-2 results');
+        const okLine = infoLines.find(line => line.startsWith('[pipeline] ok'));
+        const parsed = okLine?.match(/\[pipeline\] ok refined=(\w+)((?: \w+=\d+ms)+) total=(\d+)ms/);
+        assert(parsed && parsed[1] === 'true' && parsed[2].includes('search2='), 'assembly: the ok log line keeps the format watch-pipeline.js parses, with refined=true and search2');
+      } finally {
+        Date.now = realNow;
+      }
+    });
+
+    await section('final status reaches the Evaluator and the Resolver', async () => {
+      const answer = await run({
+        llm: [interp(), evaluator([r2('slack'), r2('jira'), r2('confluence')]), resolver({ atlassian_refs: [{ url: refOf.jira(1).url, title: 'x' }] })],
+        sources: {
+          slack: (query, options) => (query === 'r2' ? resultOf([refOf.slack(2)]) : fails()(query, options)),
+          jira: (query, options) => (query === 'r2' ? fails()(query, options) : resultOf([refOf.jira(1)])),
+          confluence: (query, options) => (query === 'r2' ? fails()(query, options) : null),
+        },
+      });
+      assert(evaluatorBody().includes('SLACK [failed]'), 'assembly: the Evaluator gets the round-1 status');
+      const body = resolverBodies()[0] ?? '';
+      const statusBlock = body.slice(body.indexOf('[SEARCH STATUS]'));
+      assert(statusBlock.includes('slack: ok, 1 found'), 'assembly: a source that failed in round 1 and succeeded in round 2 reaches the Resolver as ok');
+      assert(statusBlock.includes('jira: ok, 1 found'), 'assembly: a round-2 failure over a round-1 success stays ok');
+      assert(statusBlock.includes('confluence: failed'), 'assembly: a round-2 failure over a round-1 empty is failed');
+      assert(statusBlock.includes('web: skipped') && statusBlock.includes('cases: skipped'), 'assembly: unsearched sources reach the Resolver as skipped');
+      assert(answer._coverage.find(row => row.source === 'confluence').status === 'failed' && answer._coverage.find(row => row.source === 'slack').status === 'ok', 'assembly: _coverage carries the final status');
+    });
+
+    await section('research budget', async () => {
+      const big = Array.from({ length: 10 }, (_, i) => refOf.slack(100 + i));
+      await run({
+        llm: [interp(), evaluator(), resolver()],
+        sources: { slack: () => resultOf(big, big.map(ref => `${ref.title} ${'zapier api access '.repeat(1200)}`)) },
+      });
+      const body = resolverBodies()[0] ?? '';
+      assert(body.length > 0 && body.length < 160_000, 'assembly: the research budget trims a 200,000-character Slack result before the Resolver');
+    });
+
+    await section('Resolver retry time gate', async () => {
+      const fail500 = (at) => () => { clock = clock0 + at; return new Response('upstream down', { status: 500, headers: { 'content-type': 'text/plain' } }); };
+      let clock0 = realNow();
+      try {
+        clock0 = realNow();
+        clock = clock0;
+        Date.now = () => clock;
+        let error = null;
+        try {
+          await run({ llm: [interp(), evaluator(), fail500(41_000), resolver()] });
+        } catch (err) {
+          error = err;
+        }
+        assert(error?.status === 500 && llmQueue.length === 1, 'assembly: a Resolver failure 41 s after the start is not retried and the error propagates');
+
+        clock0 = realNow();
+        clock = clock0;
+        const retried = await run({ llm: [interp(), evaluator(), fail500(30_000), resolver({ issue_title: 'Retried' })] });
+        assert(retried.issue_title === 'Retried' && resolverBodies().length === 2, 'assembly: a Resolver failure 30 s after the start is retried');
+      } finally {
+        Date.now = realNow;
+      }
+    });
+
+    await section('attachCitedDates', () => {
+      const slack1 = refOf.slack(1, '2026-11-01');
+      const conf1 = refOf.confluence(1, null);
+      const web1 = refOf.web(1, '2026-10-10');
+      const case1 = refOf.cases(1, '2026-09-09');
+      const found = { slack: resultOf([slack1]), confluence: resultOf([conf1]), jira: null, kb: undefined, web: resultOf([web1]), cases: resultOf([case1]) };
+      const answer = {
+        slack_refs: [{ url: slack1.url, title: 'model title', date: '1999-01-01' }, { url: 'https://nowhere.example/1', title: 'n', date: '1999-01-01' }, null],
+        atlassian_refs: [{ url: conf1.url, title: 'c', date: '1999-01-01' }],
+        kb_refs: [{ url: 'https://help.servicetitan.com/hc/articles/404', title: 'k', date: '1999-01-01' }],
+        web_refs: [{ url: web1.url, title: 'model web title', date: '1999-01-01' }, { url: 'https://invented.example/x', title: 'fake' }],
+        case_refs: [{ caseNumber: case1.caseNumber, date: '1999-01-01' }, { caseNumber: '09999999' }],
+      };
+      attachCitedDates(answer, found);
+      assert(answer.slack_refs[0].date === '2026-11-01' && answer.slack_refs[0].title === 'model title', 'attachCitedDates: a model date on a cited ref is replaced by the found ref date');
+      assert(!('date' in answer.slack_refs[1]), 'attachCitedDates: a cited url that matches nothing keeps no date');
+      assert(!('date' in answer.atlassian_refs[0]), 'attachCitedDates: a cited ref whose found ref has no date loses the model date');
+      assert(!('date' in answer.kb_refs[0]), 'attachCitedDates: a kb ref with no kb results keeps no date');
+      assert.deepEqual(answer.web_refs, [web1], 'attachCitedDates: a cited web ref becomes the found ref and an unknown web url is dropped');
+      assert.deepEqual(answer.case_refs, [case1], 'attachCitedDates: a cited case becomes the found case and a case not found is dropped');
+      assert(!JSON.stringify(answer).includes('1999-01-01'), 'attachCitedDates: no model-written date survives');
+
+      const bare = { slack_refs: [{ url: 'u', date: '1999-01-01' }], web_refs: [{ url: 'u' }], case_refs: 'oops' };
+      attachCitedDates(bare, null);
+      assert(!('date' in bare.slack_refs[0]) && bare.web_refs.length === 0 && Array.isArray(bare.case_refs) && bare.case_refs.length === 0, 'attachCitedDates: null search results do not throw, and web_refs and a non-array case_refs become empty');
+      const plain = { slack_refs: [], atlassian_refs: [], kb_refs: [] };
+      attachCitedDates(plain, { slack: null, web: null, cases: null });
+      assert(!('web_refs' in plain) && !('case_refs' in plain), 'attachCitedDates: an answer without web_refs or case_refs does not gain them');
+    });
+
+    await section('applyEvidenceCaps', () => {
+      const ok = { level: 'ok' };
+      const okRows = [{ source: 'slack', status: 'ok' }];
+      const base = (over = {}) => ({ confidence: 'high', _freshness: ok, _coverage: okRows, slack_refs: [{ url: 'a' }], atlassian_refs: [], kb_refs: [], web_refs: [], case_refs: [], ...over });
+      assert(applyEvidenceCaps(base()).confidence === 'high', 'caps: fresh, covered, internal evidence stays high');
+      assert(applyEvidenceCaps(base({ _freshness: { level: 'old' } })).confidence === 'medium', 'caps: old evidence lowers high to medium');
+      assert(applyEvidenceCaps(base({ _freshness: { level: 'very-old' } })).confidence === 'medium', 'caps: very old evidence lowers high to medium');
+      assert(applyEvidenceCaps(base({ _coverage: [...okRows, { source: 'jira', status: 'failed' }] })).confidence === 'medium', 'caps: a failed source lowers high to medium');
+      assert(applyEvidenceCaps(base({ slack_refs: [], web_refs: [{ url: 'w' }] })).confidence === 'medium', 'caps: web-only evidence lowers high to medium');
+      assert(applyEvidenceCaps(base({ slack_refs: [], case_refs: [{ caseNumber: '1' }] })).confidence === 'medium', 'caps: cases-only evidence lowers high to medium');
+      assert(applyEvidenceCaps(base({ slack_refs: [], atlassian_refs: [{ url: 'c' }], web_refs: [{ url: 'w' }] })).confidence === 'high', 'caps: web plus a Confluence ref is not web-only');
+      assert(applyEvidenceCaps(base({ slack_refs: [], web_refs: [{ url: 'w' }], case_refs: [{ caseNumber: '1' }] })).confidence === 'high', 'caps: web plus cases is neither web-only nor cases-only');
+      assert(applyEvidenceCaps(base({ confidence: 'low', _freshness: { level: 'very-old' } })).confidence === 'low', 'caps: low stays low');
+      assert(applyEvidenceCaps(base({ confidence: 'medium', _freshness: { level: 'very-old' } })).confidence === 'medium', 'caps: medium stays medium');
+      assert(applyEvidenceCaps(base({ confidence: 'medium' })).confidence === 'medium', 'caps: never raises medium');
+      assert(applyEvidenceCaps({ confidence: 'high' }).confidence === 'high', 'caps: missing freshness, coverage and refs count as none');
+      assert(applyEvidenceCaps({ confidence: 'high', slack_refs: [], atlassian_refs: [], kb_refs: [] }).confidence === 'high', 'caps: no cited refs at all is not web-only or cases-only');
+    });
+
+    await section('freshness through the pipeline', async () => {
+      const old = refOf.slack(1, '2024-01-01');
+      const cited = [{ url: old.url, title: 'old thread', date: '2026-11-30' }];
+      const veryOld = await run({ llm: [interp(), evaluator(), resolver({ slack_refs: cited })], sources: { slack: returns(old) } });
+      assert(veryOld._freshness?.level === 'very-old' && veryOld._freshness.newest === '2024-01-01', 'assembly: newest cited evidence from 2024-01-01 is very old (the model date 2026-11-30 is ignored)');
+      assert(veryOld.confidence === 'medium', 'assembly: very old cited evidence caps high at medium');
+      assert(veryOld.slack_refs.find(ref => ref.url === old.url).date === '2024-01-01', 'assembly: the card ref carries the found date, not the model date');
+
+      const lowOld = await run({ llm: [interp(), evaluator(), resolver({ confidence: 'low', slack_refs: cited })], sources: { slack: returns(old) } });
+      assert(lowOld.confidence === 'low', 'assembly: low stays low with very old evidence');
+
+      const undated = refOf.slack(2, null);
+      const noDates = await run({ llm: [interp(), evaluator(), resolver({ slack_refs: [{ url: undated.url, title: 'u' }] })], sources: { slack: returns(undated) } });
+      assert(noDates._freshness?.level === 'ok' && noDates._freshness.undated === 1 && noDates.confidence === 'high', 'assembly: only undated cited refs give level ok and no cap');
+
+      const fresh = await run({ llm: [interp(), evaluator(), resolver({ slack_refs: [] })], sources: { slack: returns(old) } });
+      assert(fresh._freshness?.level === 'ok' && fresh._freshness.dated === 0 && fresh.confidence === 'high', 'assembly: freshness judges cited refs only, so an old found-but-uncited ref does not cap');
+    });
+
+    await section('coverage through the pipeline', async () => {
+      const failed = await run({ llm: [interp(), evaluator(), resolver()], sources: { slack: fails() } });
+      assert(failed._coverage?.find(row => row.source === 'slack')?.status === 'failed' && failed.confidence === 'medium', 'assembly: a failed source shows as a failed row and caps confidence');
+      assert(failed._coverage.length === 6 && failed._coverage.every(row => row.label && row.scope), 'assembly: _coverage has the six rows with labels and scopes');
+
+      const empty = await run({ llm: [interp(), evaluator(), resolver()] });
+      assert(empty._coverage?.every(row => row.status === 'empty' || row.status === 'skipped') && empty.confidence === 'high', 'assembly: all sources empty or skipped gives no failure row and no cap');
+
+      const allSources = NAMES.map(name => ({ name, priority: 'high', query: `${name} q` }));
+      const allFailed = await run({
+        llm: [interp({ sources: allSources }), evaluator(), resolver()],
+        sources: Object.fromEntries(NAMES.map(name => [name, fails()])),
+      });
+      assert(allFailed.issue_title === 'Zapier sync' && allFailed._coverage.every(row => row.status === 'failed'), 'assembly: every source failed still returns an answer with six failed rows');
+      assert(allFailed._freshness?.level === 'ok' && allFailed.web_refs.length === 0 && allFailed.case_refs.length === 0, 'assembly: an all-failed run has ok freshness and empty web and case refs');
+
+      const nothing = 'No ServiceTitan page found in this search covers Kickserv. Confluence, Jira, the help center, the web and past cases had nothing; Slack could not be checked.';
+      const nothingFound = await run({
+        llm: [interp({ sources: allSources, cleaned: 'does kickserv integrate with servicetitan' }), evaluator(), resolver({ confidence: 'low', diagnosis: nothing, steps: [] })],
+        sources: { slack: fails() },
+      });
+      assert(nothingFound.diagnosis === nothing, 'assembly: a nothing-found coverage diagnosis stays grounded when no source returned anything');
+      assert(nothingFound._coverage.find(row => row.source === 'slack').status === 'failed', 'assembly: the coverage markers stay on a nothing-found answer');
+
+      const invented = await run({
+        llm: [interp({ sources: allSources, cleaned: 'does kickserv integrate with servicetitan' }), evaluator(), resolver({ diagnosis: 'Kickserv pushes invoices nightly through its webhook bridge.' })],
+        sources: { slack: fails() },
+      });
+      assert(invented.diagnosis === UNGROUNDED_DIAGNOSIS && invented.confidence === 'low', 'assembly: an invented claim in a nothing-found run is still replaced by the no-match text');
+      assert(Array.isArray(invented._coverage) && invented._freshness?.level === 'ok', 'assembly: a replaced diagnosis keeps the freshness and coverage markers');
+    });
+
+    await section('web-only and cases-only through the pipeline', async () => {
+      setEnv({ ...BASE_ENV });
+      const allSources = NAMES.map(name => ({ name, priority: 'high', query: `${name} q` }));
+      const web1 = refOf.web(1, RECENT, 'The Kickserv bridge pauses after a token rotation');
+      const webOnly = await run({
+        llm: [interp({ sources: allSources }), evaluator(), resolver({ diagnosis: 'The Kickserv bridge pauses after a token rotation.', steps: [], web_refs: [{ url: web1.url, title: 'x' }, { url: 'https://invented.example/a', title: 'y' }], sources_used: ['web'] })],
+        sources: { web: returns(web1) },
+      });
+      assert(webOnly.diagnosis === 'The Kickserv bridge pauses after a token rotation.', 'assembly: a diagnosis grounded only in web text stays grounded');
+      assert(webOnly.confidence === 'medium', 'assembly: web-only cited evidence caps high at medium');
+      assert(webOnly.web_refs.length === 1 && webOnly.web_refs[0].url === web1.url && webOnly.web_refs[0].host === 'community.example.org', 'assembly: the answer keeps only the found web ref');
+
+      const case1 = refOf.cases(1, RECENT, 'Kickserv bridge paused after token rotation');
+      const casesOnly = await run({
+        llm: [interp({ sources: allSources }), evaluator(), resolver({ diagnosis: 'The Kickserv bridge paused after a token rotation.', steps: [], case_refs: [{ caseNumber: case1.caseNumber }], sources_used: ['cases'] })],
+        sources: { cases: returns(case1) },
+      });
+      assert(casesOnly.confidence === 'medium' && casesOnly.case_refs[0].sensitive === true, 'assembly: cases-only cited evidence caps high at medium');
+
+      const conf1 = refOf.confluence(1);
+      const mixed = await run({
+        llm: [interp({ sources: allSources }), evaluator(), resolver({ atlassian_refs: [{ url: conf1.url, title: 'c' }], web_refs: [{ url: web1.url, title: 'w' }] })],
+        sources: { web: returns(web1), confluence: returns(conf1) },
+      });
+      assert(mixed.confidence === 'high', 'assembly: web plus a Confluence ref is not capped by the web-only rule');
+    });
+
+    await section('web redaction', async () => {
+      const webPlan = [{ name: 'web', priority: 'low', query: 'zapier acme plumbing', redact: ['model said'] }];
+      await run({ llm: [interp({ sources: webPlan, tenant: 'Acme Plumbing' }), evaluator(), resolver()] });
+      const webCall = sourceCalls.find(call => call.name === 'web');
+      assert.deepEqual(webCall?.options.redact, ['Acme Plumbing'], 'assembly: the web search gets the tenant id to redact');
+      assert(!evaluatorBody().includes('Acme Plumbing"]'), 'assembly: the plan given to the Evaluator is not mutated with the redact list');
+      await run({ llm: [interp({ sources: webPlan, tenant: null }), evaluator(), resolver()] });
+      assert.deepEqual(sourceCalls.find(call => call.name === 'web')?.options.redact, [], 'assembly: a missing tenant id leaves an empty redact list');
+    });
+
+    await section('no web or cases for auto-answer and fallback paths', async () => {
+      const allSources = NAMES.map(name => ({ name, priority: 'high', query: `${name} q` }));
+      await run({ llm: [interp({ sources: allSources }), evaluator(), resolver()], realSources: true });
+      assert(unrestrictedWeb.length > 0 && snowflake.length > 0, 'assembly: with the defaults the plan sends a web search and a Snowflake request (control)');
+
+      await run({ llm: [interp({ sources: allSources }), evaluator(), resolver()], realSources: true, options: { allowWeb: false, allowCases: false } });
+      assert(unrestrictedWeb.length === 0 && snowflake.length === 0, 'assembly: allowWeb false and allowCases false send no unrestricted web search and no Snowflake request');
+
+      await run({ llm: [interp({ confidence: 'low' }), evaluator(), resolver()], realSources: true, options: { allowClarify: false } });
+      assert(unrestrictedWeb.length === 0 && snowflake.length === 0, 'assembly: a capped low-confidence Interpreter result plans no web and no cases search');
+
+      const answer = await run({ llm: ['no json here', 'still none', evaluator(), resolver()], realSources: true, options: { allowClarify: false } });
+      assert(answer.issue_title === 'Zapier sync' && unrestrictedWeb.length === 0 && snowflake.length === 0, 'assembly: the Interpreter fallback plans no web and no cases search');
+
+      setEnv({ ...BASE_ENV, AUTO_ANSWER_TARGET_CHANNEL: 'C_TARGET', AUTO_ANSWER_SOURCE_CHANNEL: 'C_SOURCE' });
+      install({});
+      llmQueue = [interp({ sources: allSources }), evaluator(), resolver()];
+      const posts = [];
+      await handleAutoAnswer({
+        event: { text: 'Zapier sync stopped for this tenant', ts: 'assembly-auto', user: 'U1', channel: 'C_SOURCE' },
+        client: { chat: { getPermalink: async () => ({ ok: true, permalink: 'https://x.slack.com/archives/C_SOURCE/p1' }), postMessage: async (payload) => { posts.push(payload); return { ts: 'assembly-auto-draft' }; } } },
+        logger: { info() {}, warn() {}, error() {} },
+      });
+      assert(posts.length === 1 && !sourceCalls.some(call => call.name === 'web' || call.name === 'cases'), 'assembly: the auto-answer watcher never searches the web or past cases');
+      setEnv(BASE_ENV);
+    });
+
+    await section('Reply guard', async () => {
+      const web1 = refOf.web(1);
+      const case1 = refOf.cases(1);
+      const sources = {
+        web: () => resultOf([web1], ['WEBTEXTMARKER Zapier community post 1']),
+        cases: () => resultOf([case1], ['CASETEXTMARKER Zapier case 1']),
+        confluence: returns(refOf.confluence(1)),
+      };
+      const plan = NAMES.map(name => ({ name, priority: 'high', query: `${name} q` }));
+      const cited = { atlassian_refs: [{ url: refOf.confluence(1).url, title: 'c' }], web_refs: [{ url: web1.url, title: 'w' }], case_refs: [{ caseNumber: case1.caseNumber }] };
+      const DROP = '[pipeline] customer draft dropped: references past cases or web claims';
+      for (const [label, draft] of [
+        ['past cases', 'We looked at past cases and the toggle fixes it.'],
+        ['past support case', 'A past support case shows the toggle fixes it.'],
+        ['a case number', 'This matched case #01234567 from last year.'],
+        ['based on past support cases', 'Based on past support cases, turn the toggle on.'],
+        ['the not-verified phrase', 'ServiceTitan has not verified this, but turn the toggle on.'],
+        ['a cited web host', 'See WWW.Community.Example.org for the toggle.'],
+      ]) {
+        warned.length = 0;
+        const answer = await run({ llm: [interp({ sources: plan, customer: true }), evaluator(), resolver(cited), JSON.stringify({ customer_message: draft })], sources });
+        assert(answer.customer_message === undefined, `reply guard: a draft that mentions ${label} is dropped`);
+        assert(warned.filter(line => line === DROP).length === 1 && !warned.join(' ').includes(draft), `reply guard: dropping a draft that mentions ${label} logs one line without the draft`);
+      }
+      warned.length = 0;
+      const clean = await run({ llm: [interp({ sources: plan, customer: true }), evaluator(), resolver(cited), JSON.stringify({ customer_message: 'Hi, please turn on Zapier API access.' })], sources });
+      assert(clean.customer_message === 'Hi, please turn on Zapier API access.' && !warned.includes(DROP), 'reply guard: a clean draft is kept');
+      const reply = replyBody();
+      assert(reply.length > 0 && !reply.includes('WEBTEXTMARKER') && !reply.includes('CASETEXTMARKER') && !reply.includes('community.example.org') && !reply.includes(case1.caseNumber), 'reply guard: the Reply request holds no web or case text');
+    });
+
+    await section('mergeFoundRefs with web and cases', () => {
+      const web1 = refOf.web(1, '2026-10-01');
+      const web2 = refOf.web(2, '2026-10-02');
+      const case1 = refOf.cases(1, '2026-09-01');
+      const case2 = refOf.cases(2, '2026-09-02');
+      const merged = mergeFoundRefs(
+        { slack_refs: [], atlassian_refs: [], kb_refs: [], web_refs: [web2], case_refs: [case2] },
+        { slack: null, confluence: undefined, web: resultOf([web1, web2]), cases: resultOf([case1, case2]) },
+      );
+      assert.deepEqual(merged.web_refs.map(ref => ref.url), [web2.url, web1.url], 'mergeFoundRefs: web refs union by url with the cited ref first and no duplicate');
+      assert.deepEqual(merged.case_refs.map(ref => ref.caseNumber), [case2.caseNumber, case1.caseNumber], 'mergeFoundRefs: case refs union by case number with the cited ref first and no duplicate');
+      assert(merged.web_refs[1].date === '2026-10-01' && merged.case_refs[1].date === '2026-09-01', 'mergeFoundRefs: added found refs keep their date');
+      const fromNothing = mergeFoundRefs({}, null);
+      assert(Array.isArray(fromNothing.web_refs) && fromNothing.web_refs.length === 0 && fromNothing.case_refs.length === 0 && fromNothing.slack_refs.length === 0, 'mergeFoundRefs: null search results do not throw');
+      const slackAdded = mergeFoundRefs({ slack_refs: [] }, { slack: resultOf([refOf.slack(5, '2026-01-05')]) });
+      assert(slackAdded.slack_refs[0].date === '2026-01-05', 'mergeFoundRefs: an added Slack ref keeps its date');
+    });
+
+    await section('KB auto-save', async () => {
+      const kbFile = join(testDataDir, 'assembly-kb.md');
+      _setKnowledgeWriterDefaultFileForTest(kbFile);
+      try {
+        const kbRefs = Array.from({ length: 8 }, (_, i) => refOf.kb(i + 1));
+        await run({
+          llm: [interp({ sources: NAMES.map(name => ({ name, priority: 'high', query: `${name} q` })) }), evaluator(), resolver()],
+          sources: { kb: returns(...kbRefs), web: returns(refOf.web(1)), cases: returns(refOf.cases(1)) },
+        });
+        await appendKbArticle('Sentinel', 'https://help.servicetitan.com/sentinel', 'Sentinel', 'flush');
+        const text = await readFile(kbFile, 'utf-8');
+        assert((text.match(/help\.servicetitan\.com\/hc\/articles\//g) ?? []).length === 5, 'KB auto-save: at most 5 of 8 found articles are appended');
+        assert(!text.includes('community.example.org') && !text.includes(refOf.cases(1).caseNumber), 'KB auto-save: nothing from web or cases is appended');
+      } finally {
+        _setKnowledgeWriterDefaultFileForTest(hermeticKbFile);
+      }
+    });
+
+    await section('evidenceWords and grounding', () => {
+      const searched = {
+        kb: null,
+        confluence: undefined,
+        jira: null,
+        slack: { text: '', refs: [null] },
+        web: { text: 'webonlyword appears here', header: 'headeronlyword', refs: [{ title: 'webtitleword' }], blocks: [] },
+        cases: { text: 'caseonlyword', refs: [{ title: 'casetitleword', component: 'Componentword', subcomponent: 'Subcomponentword', status: 'Statusword' }], blocks: [] },
+      };
+      const words = evidenceWords(searched, null, [], { question: 'questiononlyword' });
+      assert(['webonlyword', 'headeronlyword', 'webtitleword', 'caseonlyword', 'casetitleword', 'componentword', 'subcomponentword', 'statusword'].every(word => words.has(word)), 'evidenceWords: reads web and cases text, header, titles, component, subcomponent and status');
+      assert(['searched', 'checked', 'nothing', 'past', 'cases', 'confluence', 'public', 'channels'].every(word => words.has(word)), 'evidenceWords: always includes the coverage vocabulary');
+      assert(!words.has('questiononlyword'), 'evidenceWords: question words are not added when a source returned refs');
+      const none = evidenceWords({ kb: null, slack: { refs: [] } }, null, [], { question: 'questiononlyword' });
+      assert(none.has('questiononlyword'), 'evidenceWords: question words are added when no source returned anything');
+      assert(evidenceWords(null, null).has('searched') && evidenceWords(undefined, null, undefined).size > 0, 'evidenceWords: null search results do not throw');
+
+      const nothingWords = evidenceWords({}, null, [], { question: 'does kickserv integrate with servicetitan' });
+      const nothingAnswer = { confidence: 'low', diagnosis: 'No ServiceTitan page found in this search covers Kickserv. Confluence, Jira, the help center, the web and past cases had nothing; Slack could not be checked.', steps: [] };
+      assert(applyGrounding(nothingAnswer, nothingWords) === false, 'grounding: the Kickserv nothing-found coverage diagnosis stays grounded');
+      const inventedAnswer = { confidence: 'high', diagnosis: 'Kickserv pushes invoices nightly through its webhook bridge.', steps: [] };
+      assert(applyGrounding(inventedAnswer, nothingWords) === true && inventedAnswer.diagnosis === UNGROUNDED_DIAGNOSIS, 'grounding: an invented claim in a nothing-found situation is still replaced');
+      const hedged = { confidence: 'high', diagnosis: 'Kickserv is probably not covered by this search.', steps: [] };
+      assert(applyGrounding(hedged, nothingWords) === true, 'grounding: the hedge check is unchanged');
+      const webWords = evidenceWords({ web: resultOf([refOf.web(1, RECENT, 'Kickserv bridge pauses after token rotation')]) }, null, []);
+      const webAnswer = { confidence: 'medium', diagnosis: 'The Kickserv bridge pauses after a token rotation.', steps: [] };
+      assert(applyGrounding(webAnswer, webWords) === false, 'grounding: a diagnosis grounded only in web text stays grounded');
+    });
+
+    await section('isCacheable and transient fields', () => {
+      assert(isCacheable({ _coverage: [{ source: 'slack', status: 'ok' }, { source: 'jira', status: 'failed' }] }) === false, 'isCacheable: false with a failed coverage row');
+      assert(isCacheable({ _coverage: [{ source: 'slack', status: 'ok' }, { source: 'web', status: 'skipped' }] }) === true, 'isCacheable: true with no failed row');
+      assert(isCacheable({ issue_title: 'x' }) === true, 'isCacheable: true for an answer with no _coverage');
+      const kept = stripTransient({ _freshness: { level: 'ok' }, _coverage: [], _cardId: 'c' });
+      assert(kept._freshness?.level === 'ok' && Array.isArray(kept._coverage) && kept._cardId === undefined, 'stripTransient: _freshness and _coverage are not transient');
+    });
+
+    await section('mention handler skips the cache for a failed source', async () => {
+      setEnv({ ...BASE_ENV, CACHE_MIN_MS: '0', QUALITY_LAYER_ENABLED: 'false' });
+      const client = {
+        users: { info: async () => ({ user: { profile: { title: 'Customer Support Advocate' } } }) },
+        chat: { postMessage: async (payload) => ({ ts: payload.thread_ts ?? '1700000099.111' }), update: async (payload) => payload },
+      };
+      const ask = async (query, sources, threadTs, userId) => {
+        install(sources);
+        llmQueue = [interp({ cleaned: `${query} cleaned` }), evaluator(), resolver()];
+        await handleQuery({ rawText: `<@UBOT> ${query}`, channelId: 'C123', threadTs, userId, client });
+      };
+      await ask('assembly cache failed source zapier', { slack: fails() }, 'assembly-cache-1', 'U-assembly-1');
+      assert(getCached('assembly cache failed source zapier') === null, 'mention: an answer with a failed source is not cached');
+      await ask('assembly cache healthy zapier', {}, 'assembly-cache-2', 'U-assembly-2');
+      const cached = getCached('assembly cache healthy zapier');
+      assert(cached !== null && Array.isArray(cached._coverage) && cached._freshness?.level === 'ok', 'mention: a healthy answer is cached with _freshness and _coverage');
+      setEnv(BASE_ENV);
+    });
+
+    await section('quality layer never sees web or case refs', () => {
+      assert.deepEqual(scoreEvidenceSources({ slack_refs: [], atlassian_refs: [], kb_refs: [], web_refs: [refOf.web(1)], case_refs: [refOf.cases(1)] }), [], 'scoreEvidenceSources: web and case refs are not scored');
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+    Date.now = realNow;
+    console.warn = realWarn;
+    console.info = realInfo;
+    restoreSources();
+    setEnv(savedEnv);
+  }
+}
+
 await rm(testDataDir, { recursive: true, force: true });
 
 // ── Summary ──────────────────────────────────────────────────────────────────

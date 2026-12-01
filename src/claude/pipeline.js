@@ -1,5 +1,5 @@
 import { runInterpreter } from './interpreter.js';
-import { executeSearchPlan, ensureSourceCoverage } from './search-executor.js';
+import { executeSearchPlanDetailed, ensureSourceCoverage } from './search-executor.js';
 import { runEvaluator } from './evaluator.js';
 import { runResolver, runReply } from './answerer.js';
 import { customerWasMentioned, RETIRED_ROLE_FIELDS } from './answer-schema.js';
@@ -8,8 +8,22 @@ import { getRelevantFeedback } from '../slack/feedback.js';
 import { appendKbArticle } from '../slack/knowledge-writer.js';
 import { listPostableChannels, settleInvolvement } from '../slack/handoff-channels.js';
 import { applyGrounding, evidenceWords } from './grounding.js';
+import { SOURCE_CAPS, mergeSearchResults, applyResearchBudget, refKey } from './research.js';
+import { assessFreshness } from './freshness.js';
+import { describeCoverage, applyEvidenceCaps } from './coverage.js';
 
 const HARD_CAP_MS = 60000;
+const ROUND2_LATEST_START_MS = 25000;
+const RETRY_LATEST_START_MS = 40000;
+const ROUND2_SOURCES = new Set(['slack', 'confluence', 'jira', 'kb', 'cases']);
+const ROUND2_MAX_SOURCES = 3;
+const KB_AUTO_SAVE_MAX = 5;
+const REPLY_RESEARCH_PATTERNS = [
+  /\bpast (support )?cases?\b/i,
+  /\bcase\s*#?\s*\d{6,}\b/i,
+  /\bbased on past support cases\b/i,
+  /ServiceTitan has not verified/i,
+];
 const GENERIC_CLARIFYING_QUESTION = 'Could you add a bit more detail about which integration this is and what you are seeing?';
 
 const FALLBACK_REASON = 'Not enough detail to answer yet. Name the integration and what you are seeing.';
@@ -35,12 +49,18 @@ async function buildFeedbackContext(rawQuery) {
   }
 }
 
-function unionRefs(existing, incoming) {
-  const seen = new Set((existing ?? []).map((ref) => ref?.url).filter(Boolean));
-  const out = [...(existing ?? [])];
+const listOf = (value) => (Array.isArray(value) ? value : []);
+const urlOf = (ref) => ref.url;
+const caseNumberOf = (ref) => String(ref.caseNumber ?? '');
+
+function unionRefs(existing, incoming, keyOf = refKey) {
+  const out = [...listOf(existing)];
+  const seen = new Set(out.filter(Boolean).map(keyOf).filter(Boolean));
   for (const ref of incoming ?? []) {
-    if (!ref?.url || seen.has(ref.url)) continue;
-    seen.add(ref.url);
+    if (!ref) continue;
+    const key = keyOf(ref);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
     out.push(ref);
   }
   return out;
@@ -53,7 +73,94 @@ export function mergeFoundRefs(answer, searchResults) {
     ...(searchResults?.jira?.refs ?? []),
   ]);
   answer.kb_refs = unionRefs(answer.kb_refs, searchResults?.kb?.refs);
+  answer.web_refs = unionRefs(answer.web_refs, searchResults?.web?.refs, urlOf);
+  answer.case_refs = unionRefs(answer.case_refs, searchResults?.cases?.refs, caseNumberOf);
   return answer;
+}
+
+function foundRefs(searchResults, names, keyOf) {
+  const found = new Map();
+  for (const name of names) {
+    for (const ref of searchResults?.[name]?.refs ?? []) {
+      const key = ref && keyOf(ref);
+      if (key && !found.has(key)) found.set(key, ref);
+    }
+  }
+  return found;
+}
+
+const DATED_REF_FIELDS = { slack_refs: ['slack'], atlassian_refs: ['confluence', 'jira'], kb_refs: ['kb'] };
+
+// A date the model wrote is never trusted: every cited ref takes its date from the ref the search found.
+export function attachCitedDates(answer, searchResults) {
+  for (const [field, names] of Object.entries(DATED_REF_FIELDS)) {
+    if (!Array.isArray(answer[field])) continue;
+    const found = foundRefs(searchResults, names, urlOf);
+    answer[field] = answer[field].map((ref) => {
+      if (!ref || typeof ref !== 'object') return ref;
+      const rest = { ...ref };
+      delete rest.date;
+      const date = found.get(ref.url)?.date;
+      return date ? { ...rest, date } : rest;
+    });
+  }
+  for (const [field, name, keyOf] of [['web_refs', 'web', urlOf], ['case_refs', 'cases', caseNumberOf]]) {
+    if (!Object.hasOwn(answer, field)) continue;
+    const found = foundRefs(searchResults, [name], keyOf);
+    const kept = new Map();
+    for (const ref of listOf(answer[field])) {
+      const key = ref && typeof ref === 'object' ? keyOf(ref) : '';
+      if (found.has(key) && !kept.has(key)) kept.set(key, found.get(key));
+    }
+    answer[field] = [...kept.values()];
+  }
+  return answer;
+}
+
+function citedRefs(answer) {
+  return ['slack_refs', 'atlassian_refs', 'kb_refs', 'web_refs', 'case_refs']
+    .flatMap((field) => listOf(answer[field]))
+    .filter((ref) => ref && typeof ref === 'object');
+}
+
+// Round 1 that found something stays ok: the refinement is an extra search, not a re-check.
+export function mergeRoundStatus(first, second) {
+  if (second === 'skipped' || first === 'ok') return first;
+  return second;
+}
+
+function round2Plan(refinedPlan) {
+  const names = new Set();
+  const sources = [];
+  for (const source of listOf(refinedPlan?.sources)) {
+    if (!ROUND2_SOURCES.has(source?.name) || names.has(source.name)) continue;
+    names.add(source.name);
+    sources.push(source);
+    if (sources.length === ROUND2_MAX_SOURCES) break;
+  }
+  return sources.length ? { ...refinedPlan, sources } : null;
+}
+
+function withWebRedaction(plan, tenantId) {
+  const redact = [String(tenantId ?? '').trim()].filter(Boolean);
+  return {
+    ...plan,
+    sources: plan.sources.map((source) => (source.name === 'web' ? { ...source, redact } : source)),
+  };
+}
+
+function hostOf(ref) {
+  const host = ref?.host || (URL.canParse(ref?.url) ? new URL(ref.url).hostname : '');
+  return String(host).toLowerCase().replace(/^www\./, '');
+}
+
+function draftCitesResearch(text, webRefs) {
+  if (REPLY_RESEARCH_PATTERNS.some((pattern) => pattern.test(text))) return true;
+  const lower = text.toLowerCase();
+  return listOf(webRefs).some((ref) => {
+    const host = hostOf(ref);
+    return host !== '' && lower.includes(host);
+  });
 }
 
 function stripRetiredAndNonModelFields(resolver) {
@@ -85,7 +192,7 @@ function applyCappedFallback(answer) {
   if (!answer.integration_type) answer.integration_type = 'General';
 }
 
-export async function runPipeline({ rawQuery, threadHistory = [], onProgress, allowClarify = true }) {
+export async function runPipeline({ rawQuery, threadHistory = [], onProgress, allowClarify = true, allowWeb = true, allowCases = true }) {
   const overall = new AbortController();
   const overallTimer = setTimeout(() => overall.abort(), HARD_CAP_MS);
   const signal = overall.signal;
@@ -125,7 +232,11 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
 
     onProgress?.({ phase: 'stage', stage: 'search-1' });
     const tSearch1 = Date.now();
-    let searchResults = await executeSearchPlan(searchPlan, { onProgress, signal });
+    const round1 = await executeSearchPlanDetailed(withWebRedaction(searchPlan, interp.entities?.tenant_id), {
+      onProgress, signal, allowWeb, allowCases,
+    });
+    let searchResults = round1.results;
+    const status = round1.status;
     timings.search1 = Date.now() - tSearch1;
 
     onProgress?.({ phase: 'stage', stage: 'evaluator' });
@@ -134,21 +245,27 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
       cleanedQuestion: interp.cleaned_question,
       searchResults,
       originalPlan: searchPlan,
+      status,
       signal,
     });
     timings.evaluator = Date.now() - tEval;
 
     let refined = false;
-    if (!evaluation.sufficient && evaluation.refined_plan) {
+    const refinedPlan = evaluation.sufficient ? null : round2Plan(evaluation.refined_plan);
+    if (refinedPlan && Date.now() - t0 < ROUND2_LATEST_START_MS) {
       refined = true;
       onProgress?.({ phase: 'stage', stage: 'search-2' });
       const tSearch2 = Date.now();
-      const round2 = await executeSearchPlan(evaluation.refined_plan, { onProgress, signal });
+      const round2 = await executeSearchPlanDetailed(refinedPlan, { onProgress, signal, allowWeb: false, allowCases });
       timings.search2 = Date.now() - tSearch2;
-      for (const k of Object.keys(round2)) {
-        if (round2[k]) searchResults[k] = round2[k];
+      for (const name of Object.keys(round2.results)) {
+        if (round2.results[name]) {
+          searchResults[name] = mergeSearchResults(searchResults[name], round2.results[name], { cap: SOURCE_CAPS[name] });
+        }
+        status[name] = mergeRoundStatus(status[name], round2.status[name]);
       }
     }
+    searchResults = applyResearchBudget(searchResults);
 
     onProgress?.({ phase: 'stage', stage: 'resolver' });
     onProgress?.({ phase: 'writing' });
@@ -169,6 +286,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
       teamKnowledge,
       feedbackContext,
       threadHistory,
+      searchStatus: status,
       signal,
     };
 
@@ -178,7 +296,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
       answer = await runResolver(resolverArgs);
     } catch (err1) {
       const transient = err1.status >= 500 || err1.name === 'AbortError' || err1.code === 'ECONNRESET' || err1.parseFailure === true;
-      if (!transient || signal.aborted) throw err1;
+      if (!transient || signal.aborted || Date.now() - t0 >= RETRY_LATEST_START_MS) throw err1;
       console.warn('[pipeline] Resolver first attempt failed, retrying:', err1.message);
       answer = await runResolver(resolverArgs);
     }
@@ -193,7 +311,11 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
       applyCappedFallback(answer);
     }
 
-    applyGrounding(answer, evidenceWords(searchResults, teamKnowledge, threadHistory));
+    attachCitedDates(answer, searchResults);
+    answer._freshness = assessFreshness(citedRefs(answer));
+    answer._coverage = describeCoverage(status, searchResults);
+    applyGrounding(answer, evidenceWords(searchResults, teamKnowledge, threadHistory, { question: interp.cleaned_question }));
+    applyEvidenceCaps(answer);
 
     const handoffContext = [rawQuery, interp.cleaned_question, answer.issue_title, answer.diagnosis, answer.integration_type].filter(Boolean).join('\n');
     answer.involvement = await settleInvolvement(answer.involvement, handoffContext, handoffChannels, { signal });
@@ -209,8 +331,13 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
           signal,
         });
         timings.reply = Date.now() - tReply;
-        if (typeof reply?.customer_message === 'string' && reply.customer_message.trim()) {
-          answer.customer_message = reply.customer_message;
+        const draft = reply?.customer_message;
+        if (typeof draft === 'string' && draft.trim()) {
+          if (draftCitesResearch(draft, answer.web_refs)) {
+            console.warn('[pipeline] customer draft dropped: references past cases or web claims');
+          } else {
+            answer.customer_message = draft;
+          }
         }
       } catch (err) {
         timings.reply = Date.now() - tReply;
@@ -219,13 +346,13 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
       }
     }
 
-    // Keep every page, ticket, thread, and article the search actually returned,
-    // including when the Resolver already cited one. Auto-save new KB articles
-    // so the team knowledge file keeps growing.
+    // Keep every page, ticket, thread, article, web page and case the search actually
+    // returned, including when the Resolver already cited one. Auto-save the top help-center
+    // articles so the team knowledge file keeps growing; web and cases never go into it.
     mergeFoundRefs(answer, searchResults);
     if (searchResults.kb?.refs?.length > 0) {
       const integration = answer.integration_type || 'General';
-      for (const ref of searchResults.kb.refs) {
+      for (const ref of searchResults.kb.refs.slice(0, KB_AUTO_SAVE_MAX)) {
         appendKbArticle(integration, ref.url, ref.title, ref.snippet ?? '').catch((err) => {
           console.warn('[pipeline] KB auto-save failed for', ref.url, ':', err.message);
         });

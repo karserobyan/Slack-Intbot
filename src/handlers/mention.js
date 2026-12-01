@@ -36,6 +36,11 @@ export function stripTransient(data) {
   return clean;
 }
 
+// A failed source is a transient outage: caching the answer would serve the gap for an hour.
+export function isCacheable(data) {
+  return !(Array.isArray(data?._coverage) && data._coverage.some((row) => row?.status === 'failed'));
+}
+
 // Returns a shallow clone of a (possibly cached) result with the per-request
 // fields freshly attached for THIS thread/channel.
 export function withRequestContext(data, { query }) {
@@ -335,7 +340,7 @@ export async function handleQuery({ rawText, channelId, threadTs, client, userId
   if (delivered.clarifying) return;
 
   const CACHE_MIN_MS = parseInt(process.env.CACHE_MIN_MS ?? '30000', 10);
-  if ((Date.now() - queryStart) >= CACHE_MIN_MS) {
+  if ((Date.now() - queryStart) >= CACHE_MIN_MS && isCacheable(delivered.view)) {
     setCachedMulti([query, delivered.cleanedKey].filter(Boolean), stripTransient(delivered.view));
   }
 
