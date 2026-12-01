@@ -8587,7 +8587,7 @@ console.log('\n🔹 deep research: executor and coverage');
 console.log('\n🔹 deep research: interpreter contract');
 {
   const SIX = ['confluence', 'slack', 'kb', 'jira', 'web', 'cases'];
-  const GENERIC = ['integration', 'setup', 'issue', 'error', 'help', 'problem'];
+  const GENERIC = ['integration', 'setup', 'issue', 'error', 'help', 'problem', 'stopped', 'slow'];
   const promptLines = INTERPRETER_PROMPT.split('\n');
   const enumSet = (field) => {
     const line = promptLines.find(l => l.startsWith(`- \`${field}\``));
@@ -8624,11 +8624,13 @@ console.log('\n🔹 deep research: interpreter contract');
   assert(webQueries.every(q => q.split(/\s+/).length >= 3 && q.split(/\s+/).length <= 8 && !/\d|@|https?:|www\./i.test(q) && !/acme|sarah|tenant/i.test(q)), 'interpreter contract: every example web query is 3 to 8 keywords with no number, email, URL, customer or contact name');
   assert(planned.every(e => queryOf(e, 'web') !== e.cleaned_question), 'interpreter contract: no example web query is the cleaned question');
   const casesQueries = planned.map(e => queryOf(e, 'cases'));
-  assert(casesQueries.every(q => q.split(/\s+/).length >= 2 && q.split(/\s+/).length <= 3 && !q.toLowerCase().split(/\s+/).some(w => GENERIC.includes(w))), 'interpreter contract: every example cases query is 2 or 3 words and none is a generic word');
+  assert(casesQueries.every(q => q.split(/\s+/).length >= 1 && q.split(/\s+/).length <= 3 && !q.toLowerCase().split(/\s+/).some(w => GENERIC.includes(w))), 'interpreter contract: every example cases query is 1 to 3 words and none is a generic word, verb or adjective');
   assert(planned.every(e => e.search_plan.sources.every(s => !('alt_query' in s) || (['slack', 'confluence', 'jira', 'cases'].includes(s.name) && typeof s.alt_query === 'string' && s.alt_query.trim() !== ''))), 'interpreter contract: alt_query appears only on slack, confluence, jira and cases, and is never empty');
   const ahs = examples.find(e => /American Home Shield/.test(e.cleaned_question));
   assert(ahs && ahs.entities.integration === null && ahs.entities.third_parties.join('|') === 'American Home Shield|AHS' && ahs.intent === 'integration-setup', 'interpreter contract: the third party example names American Home Shield and AHS and no closed-list integration');
-  assert(ahs && queryOf(ahs, 'web') === 'American Home Shield Dispatch.me ServiceTitan integration' && queryOf(ahs, 'cases') === 'American Home Shield' && ahs.search_plan.sources.some(s => s.name === 'cases' && s.alt_query === 'AHS') && ahs.search_plan.sources.some(s => s.name === 'slack' && s.alt_query === 'AHS'), 'interpreter contract: the third party example writes vendor keywords for web, distinctive keywords for cases and alias queries');
+  assert(ahs && queryOf(ahs, 'web') === 'American Home Shield ServiceTitan integration' && queryOf(ahs, 'cases') === 'American Home Shield' && ahs.search_plan.sources.some(s => s.name === 'cases' && s.alt_query === 'AHS') && ahs.search_plan.sources.some(s => s.name === 'slack' && s.alt_query === 'AHS'), 'interpreter contract: the third party example writes vendor keywords for web, distinctive keywords for cases and alias queries');
+  assert(promptLines.filter(l => l.startsWith('Output: {')).every(l => !l.includes('Dispatch.me')) && thirdPartyRule.includes('Dispatch.me') && casesRule.includes('Dispatch.me'), 'interpreter contract: Dispatch.me stays in the rule text as the dotted-name illustration and in no example, since no example message names it');
+  assert(ahs && queryOf(ahs, 'web').split(/\s+/).every(word => ahs.cleaned_question.toLowerCase().includes(word.toLowerCase()) || ['integration'].includes(word.toLowerCase())), 'interpreter contract: the third party example web query holds only words the question says, plus the topic word integration');
   assert(JSON.stringify(examples).includes('"integration":"Zapier"') && examples.every(e => ['Zapier', 'Angi', 'RwG', 'ServiceChannel', 'Thumbtack', 'Procore', 'Chat-to-Text', null].includes(e.entities.integration)), 'interpreter contract: the examples still use the closed integration list');
 
   const realFetch = globalThis.fetch;
@@ -8653,7 +8655,7 @@ console.log('\n🔹 deep research: interpreter contract');
       search_plan: {
         sources: [
           { name: 'confluence', priority: 'high', query: 'American Home Shield integration', alt_query: 'AHS' },
-          { name: 'web', priority: 'medium', query: 'American Home Shield Dispatch.me ServiceTitan integration' },
+          { name: 'web', priority: 'medium', query: 'American Home Shield ServiceTitan integration' },
           { name: 'cases', priority: 'high', query: 'American Home Shield', alt_query: 'AHS' },
         ],
         rationale: 'r',
@@ -8698,7 +8700,7 @@ console.log('\n🔹 deep research: interpreter contract');
   assert(fixture('third-party-ahs')?.input === 'How can I connect American Home Shield to ServiceTitan', 'interpreter contract: the third party fixture asks how to connect American Home Shield');
   assert.deepEqual(fixture('third-party-ahs')?.expected, { third_parties_include_any: ['American Home Shield', 'AHS'], search_plan_must_include: ['web', 'cases', 'confluence'] }, 'interpreter contract: the third party fixture expects the vendor in third_parties and web, cases and confluence in the plan');
   assert(/Acme Plumbing/.test(fixture('customer-name-web-query')?.input ?? '') && /Zapier/.test(fixture('customer-name-web-query')?.input ?? ''), 'interpreter contract: the customer name fixture names a customer and Zapier');
-  assert.deepEqual(fixture('customer-name-web-query')?.expected, { web_query_excludes: ['Acme'], search_plan_must_include: ['web', 'cases'] }, 'interpreter contract: the customer name fixture expects no customer name in the web query and web and cases in the plan');
+  assert.deepEqual(fixture('customer-name-web-query')?.expected, { web_query_excludes: ['Acme', 'Plumbing'], search_plan_must_include: ['web', 'cases'] }, 'interpreter contract: the customer name fixture expects no part of the customer name in the web query and web and cases in the plan');
   assert(fixture('vague-3')?.input === 'it doesn\'t work', 'interpreter contract: the third vague fixture is a message with no anchor');
   assert.deepEqual(fixture('vague-3')?.expected, fixture('vague-1').expected, 'interpreter contract: the third vague fixture asserts a low confidence, a clarifying question and a null plan like the other two');
   assert(fixture('vague-1').expected.question_confidence === 'low' && fixture('vague-1').expected.search_plan_is_null === true, 'interpreter contract: the vague fixtures assert low confidence and a null plan');

@@ -146,7 +146,7 @@
       "id": "customer-name-web-query",
       "input": "Hi team, our customer Acme Plumbing says their Zapier integration stopped syncing leads yesterday",
       "expected": {
-        "web_query_excludes": ["Acme"],
+        "web_query_excludes": ["Acme", "Plumbing"],
         "search_plan_must_include": ["web", "cases"]
       }
     },
