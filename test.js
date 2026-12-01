@@ -8093,7 +8093,8 @@ console.log('\n🔹 deep research: executor and coverage');
   };
   try {
     const infoLines = [];
-    console.warn = () => {};
+    const warned = [];
+    console.warn = (...args) => warned.push(args.map(String).join(' '));
     console.info = (...args) => infoLines.push(args.map(String).join(' '));
 
     const ALL_ON = {
@@ -8314,6 +8315,23 @@ console.log('\n🔹 deep research: executor and coverage');
         }
       }
 
+      const leak = new TypeError('query=secret-term https://x.example/?q=secret-term');
+      for (const [label, fn] of [
+        ['throws before it returns a promise', () => { throw leak; }],
+        ['rejects', async () => { throw leak; }],
+        ['returns a rejected promise', () => Promise.reject(leak)],
+      ]) {
+        _setSourceFuncForTest('slack', fn);
+        warned.length = 0;
+        await run([src('slack')]);
+        assert(warned.length === 1 && warned[0] === '[search] slack threw TypeError', `executor: a source function that ${label} is logged once, with the error name only`);
+        assert(!warned.join(' ').includes('secret-term') && !warned.join(' ').includes('query='), `executor: the warning for a source function that ${label} holds none of the error message`);
+      }
+      _setSourceFuncForTest('slack', (query, { onStatus }) => { onStatus('failed'); return null; });
+      warned.length = 0;
+      await run([src('slack')]);
+      assert(warned.length === 0, 'executor: a source that reports failed through onStatus adds no warning of its own');
+
       const seen = [];
       _setSourceFuncForTest('slack', (query, options) => { seen.push({ query, options }); return null; });
       const pipeline = new AbortController();
@@ -8401,6 +8419,86 @@ console.log('\n🔹 deep research: executor and coverage');
     use({ slack: query => (query === PRIMARY ? primaryHits : []) });
     const twice = await run([src('slack', { query: PRIMARY }), src('slack', { query: 'nothing here' })]);
     assert(twice.status.slack === 'ok' && twice.results.slack.refs.length === 8, 'executor: a later plan entry for the same source that finds nothing does not wipe an earlier result');
+
+    const dupA = [1, 2, 3].map(n => slackHit(n));
+    const dupB = [11, 12, 13].map(n => slackHit(n, 'CALT'));
+    const wideA = [1, 2, 3, 4, 5, 6, 7, 8].map(n => slackHit(n));
+    const wideB = [11, 12, 13, 14, 15, 16, 17, 18].map(n => slackHit(n, 'CALT'));
+    const dupWorld = { 'dup a': dupA, 'dup b': dupB, 'dup failed': 500, 'dup empty': [], 'dup wide a': wideA, 'dup wide b': wideB };
+    use({ slack: query => dupWorld[query] });
+    const twiceAs = (first, second) => run([src('slack', { query: `dup ${first}`, priority: 'p-first' }), src('slack', { query: `dup ${second}`, priority: 'p-second' })]);
+    for (const [first, second, status, expected] of [
+      ['a', 'failed', 'failed', dupA],
+      ['failed', 'a', 'failed', dupA],
+      ['failed', 'empty', 'failed', []],
+      ['empty', 'failed', 'failed', []],
+      ['failed', 'failed', 'failed', []],
+      ['a', 'empty', 'ok', dupA],
+      ['empty', 'a', 'ok', dupA],
+      ['empty', 'empty', 'empty', []],
+      ['a', 'b', 'ok', [...dupA, ...dupB]],
+      ['b', 'a', 'ok', [...dupB, ...dupA]],
+      ['a', 'a', 'ok', dupA],
+    ]) {
+      const label = [first, second].map(kind => (kind.length === 1 ? `ok ${kind.toUpperCase()}` : kind)).join(' then ');
+      const out = await twiceAs(first, second);
+      assert(out.status.slack === status && ['kb', 'confluence', 'jira', 'web', 'cases'].every(name => out.status[name] === 'skipped'), `executor: a source listed twice, ${label}, folds to ${status}`);
+      assert(expected.length === 0 ? out.results.slack === null : JSON.stringify(urlsOf(out.results.slack)) === JSON.stringify(expected.map(hit => hit.permalink)), `executor: a source listed twice, ${label}, keeps ${expected.length ? 'the results of every entry that found some, earlier first, each url once' : 'no result'}`);
+    }
+    const mergedTwice = await twiceAs('a', 'b');
+    assert(mergedTwice.results.slack.priority === 'p-first' && mergedTwice.results.slack.text.includes('Slack hit 1') && mergedTwice.results.slack.text.includes('Slack hit 13') && mergedTwice.results.slack.blocks.length === 6, 'executor: duplicate entries that both find results merge into one result with the earlier priority and one block per ref');
+    const cappedTwice = await twiceAs('wide a', 'wide b');
+    assert(cappedTwice.status.slack === 'ok' && cappedTwice.results.slack.refs.length === 10, 'executor: duplicate entries are capped at the source cap after merging');
+    assert.deepEqual(urlsOf(cappedTwice.results.slack), [...wideA, ...wideB.slice(0, 2)].map(hit => hit.permalink), 'executor: the cap keeps the earlier entry first');
+    assert(!cappedTwice.results.slack.text.includes('Slack hit 13') && cappedTwice.results.slack.text.includes('Slack hit 12'), 'executor: the merged text holds only the kept results');
+    assert(events.filter(event => event.tool === 'slack' && event.phase === 'tool_done').length === 2, 'executor: each duplicate entry still reports its own progress');
+
+    use({});
+    const confluenceTwice = await run([src('confluence'), src('confluence', { query: 'other' })]);
+    assert(confluenceTwice.status.confluence === 'ok' && confluenceTwice.results.confluence.refs.length === 1, 'executor: the same page found by two entries of one source is kept once');
+    use({ confluence: () => [], jira: () => [] });
+    const emptyTwice = await run([src('confluence'), src('confluence', { query: 'other' }), src('jira'), src('jira', { query: 'other' })]);
+    assert(emptyTwice.status.confluence === 'empty' && emptyTwice.status.jira === 'empty', 'executor: two empty entries of one source fold to empty');
+    assert.deepEqual(emptyTwice.results.confluence, { text: null, refs: [], priority: 'p-confluence' }, 'executor: two empty Confluence entries keep the stored empty shape');
+    assert.deepEqual(emptyTwice.results.jira, { text: null, refs: [], priority: 'p-jira' }, 'executor: two empty Jira entries keep the stored empty shape');
+
+    const skippedFn = (query, { onStatus }) => { onStatus('skipped'); return null; };
+    const foundFn = () => ({ text: 'x', refs: [{ url: 'https://a.example/1' }], blocks: ['x'] });
+    const emptyFn = () => ({ text: null, refs: [] });
+    const failedFn = (query, { onStatus }) => { onStatus('failed'); return null; };
+    try {
+      for (const [label, first, second, status, found] of [
+        ['skipped then ok', skippedFn, foundFn, 'ok', true],
+        ['ok then skipped', foundFn, skippedFn, 'ok', true],
+        ['skipped then empty', skippedFn, emptyFn, 'empty', false],
+        ['empty then skipped', emptyFn, skippedFn, 'empty', false],
+        ['skipped then skipped', skippedFn, skippedFn, 'skipped', false],
+        ['skipped then failed', skippedFn, failedFn, 'failed', false],
+        ['failed then skipped', failedFn, skippedFn, 'failed', false],
+        ['failed then ok', failedFn, foundFn, 'failed', true],
+        ['ok then failed', foundFn, failedFn, 'failed', true],
+      ]) {
+        const byQuery = { one: first, two: second };
+        _setSourceFuncForTest('slack', (query, options) => byQuery[query](query, options));
+        const out = await run([src('slack', { query: 'one' }), src('slack', { query: 'two' })]);
+        assert(out.status.slack === status && (found ? out.results.slack.refs.length === 1 : out.results.slack === null || out.results.slack.refs.length === 0), `executor: a source listed twice, ${label}, folds to ${status} and keeps ${found ? 'the result' : 'no refs'}`);
+      }
+    } finally {
+      _setSourceFuncForTest('slack', searchSlackMessages);
+    }
+
+    use({ confluence: cql => (cql.includes('connector') ? [] : 500), jira: jql => (jql.includes('connector') ? [] : 500) });
+    const failedEmptyAlt = await run(['confluence', 'jira'].map(name => src(name, { query: PRIMARY, alt_query: ALT })));
+    assert(failedEmptyAlt.status.confluence === 'failed' && failedEmptyAlt.status.jira === 'failed' && failedEmptyAlt.results.confluence === null && failedEmptyAlt.results.jira === null, 'executor: a failed Confluence or Jira primary with an empty alt stays failed with no result');
+    use({ confluence: () => [], jira: () => [] });
+    const emptyAlt = await run(['confluence', 'jira'].map(name => src(name, { query: PRIMARY, alt_query: ALT })));
+    assert(callsTo('/wiki/rest/api/search').length === 2 && callsTo('/rest/api/3/search/jql').length === 2, 'executor: Confluence and Jira ran the primary and the alt query');
+    assert(emptyAlt.status.confluence === 'empty' && emptyAlt.status.jira === 'empty', 'executor: a Confluence or Jira primary and alt that are both empty give empty');
+    assert.deepEqual(emptyAlt.results.confluence, { text: null, refs: [], priority: 'p-confluence' }, 'executor: an empty Confluence primary and alt keep the stored empty shape, not a merged one');
+    assert.deepEqual(emptyAlt.results.jira, { text: null, refs: [], priority: 'p-jira' }, 'executor: an empty Jira primary and alt keep the stored empty shape, not a merged one');
+    use({ confluence: cql => (cql.includes('connector') ? [confluencePage(2), confluencePage(3)] : []) });
+    const emptyThenFound = await run([src('confluence', { query: PRIMARY, alt_query: ALT })]);
+    assert(emptyThenFound.status.confluence === 'ok' && emptyThenFound.results.confluence.refs.length === 2 && emptyThenFound.results.confluence.text.includes('Confluence page 3'), 'executor: an empty Confluence primary with an alt that found pages keeps the alt pages');
 
     const controller = new AbortController();
     controller.abort();

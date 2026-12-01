@@ -55,33 +55,50 @@ function hasAltQuery(source) {
 }
 
 // `call` runs inside the try so a throw before any promise exists is a failure like any other.
-async function attempt(call) {
+// Only the error's name is logged: its message can hold a request URL with the query terms.
+async function attempt(name, call) {
   let reported = null;
   try {
     const value = await call((status) => { reported = status; });
     return { value: value ?? null, reported };
-  } catch {
+  } catch (err) {
+    console.warn(`[search] ${name} threw`, err?.name);
     return { value: null, reported: 'failed' };
   }
 }
 
 async function runSource(source, fn, signal) {
-  const primary = attempt((onStatus) => fn(source.query, {
+  const primary = attempt(source.name, (onStatus) => fn(source.query, {
     signal,
     onStatus,
     ...(source.name === 'web' && { redact: source.redact }),
   }));
   const alt = hasAltQuery(source)
-    ? attempt((onStatus) => fn(source.alt_query, { signal, deep: false, onStatus }))
+    ? attempt(source.name, (onStatus) => fn(source.alt_query, { signal, deep: false, onStatus }))
     : null;
   const [first, second] = await Promise.all([primary, alt]);
 
-  const value = second?.value
+  const value = second?.value && refCount(first.value) + refCount(second.value) > 0
     ? mergeSearchResults(first.value, second.value, { cap: SOURCE_CAPS[source.name] })
     : first.value;
   let status = first.reported ?? (refCount(first.value) > 0 ? 'ok' : 'empty');
   if (status !== 'ok' && refCount(second?.value) > 0 && refCount(value) > 0) status = 'ok';
   return { value, status };
+}
+
+const STATUS_RANK = { skipped: 0, empty: 1, ok: 2 };
+
+// A failure is never outranked: the answer may be missing something from that source.
+function foldStatus(earlier, later) {
+  if (earlier === 'failed' || later === 'failed') return 'failed';
+  return STATUS_RANK[earlier] >= STATUS_RANK[later] ? earlier : later;
+}
+
+function foldResults(earlier, later, name) {
+  if (!later) return earlier;
+  if (!earlier) return later;
+  if (refCount(earlier) + refCount(later) === 0) return earlier;
+  return mergeSearchResults(earlier, later, { cap: SOURCE_CAPS[name] });
 }
 
 /**
@@ -92,6 +109,8 @@ async function runSource(source, fn, signal) {
  * called, so no request leaves. A different `alt_query` (slack, confluence, jira, cases) is also
  * searched, without deep reads, and merged after the primary results; only the primary call sets
  * the status, except that an alt that found results makes a failed, empty or skipped primary ok.
+ * A source listed more than once folds into one outcome: results merge (earlier first, capped), and
+ * the status is failed if any entry failed, else ok, else empty, else skipped.
  */
 export async function executeSearchPlanDetailed(plan, { onProgress, signal, allowWeb = true, allowCases = true } = {}) {
   const switchedOff = (name) => (name === 'web' && !(allowWeb && webSearchEnabled()))
@@ -122,9 +141,8 @@ export async function executeSearchPlanDetailed(plan, { onProgress, signal, allo
   for (const outcome of outcomes) {
     if (!outcome) continue;
     const { source, value } = outcome;
-    if (!value && results[source.name]) continue;
-    results[source.name] = value ? { ...value, priority: source.priority } : null;
-    status[source.name] = outcome.status;
+    results[source.name] = foldResults(results[source.name], value && { ...value, priority: source.priority }, source.name);
+    status[source.name] = foldStatus(status[source.name], outcome.status);
   }
   return { results, status };
 }
