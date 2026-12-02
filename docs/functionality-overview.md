@@ -1,6 +1,6 @@
 # IntegrationsBot — Functionality Overview
 
-_Last surveyed: 2026-12-02. Sections 5 to 7 and 16 describe branch `feature/deep-research`, which is not merged to `main` yet._
+_Last surveyed: 2026-12-02. Sections 5 to 7 and 16 describe the deep-research work, merged to `main` on 2026-12-02 (PR #67)._
 
 The single behaviour reference: what the bot does today, with the limits, caches, data files, and Slack interactions. Setup, environment variables, tests, and the CLI are in the [README](../README.md). Rules for editing the code are in `.cursor/skills/integrationsbot/SKILL.md`.
 
@@ -80,7 +80,7 @@ IntegrationsBot is an internal Slack bot for ServiceTitan integrations support p
 
 ## 5. Research (search)
 
-Status: this section describes branch `feature/deep-research`, which is not merged to `main`. Open-web search is on by default in that branch (with an off switch) and past support cases ship dark (see their sections).
+Status: this section describes the deep-research work, merged to `main` on 2026-12-02 (PR #67). Open-web search is on by default (with an off switch) and past support cases ship dark (see their sections).
 
 ### Plan and rounds
 - **Plan:** Intake plans a query per source for Confluence, Jira, Slack, the help center, the open web (`web`) and past support cases (`cases`). `ensureSourceCoverage` adds any of Confluence, Jira, Slack, and the help center that Intake left out, so those four are always searched. It never adds `web` or `cases`: with no Intake-built query (a capped clarification, or an Intake failure) neither is searched.

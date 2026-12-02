@@ -7207,6 +7207,12 @@ console.log('\n🔹 deep research: help center');
     assert(JSON.stringify(fetched()) === JSON.stringify([mdOf('m-1'), mdOf('m-2')]) && dotMd.blocks.every(block => block.includes(goodBody)), 'help center: a url that already ends in .md is requested once as .md, not .md.md');
     assert(normalized.refs[0].url === queryUrl && blockOf(normalized, queryUrl).endsWith(`\n   ${queryUrl}`), 'help center: the ref and block keep the url the search returned');
 
+    const gluedUrl = `${docUrl('g-1')}&gsessionid=hm28dDuZao4CYaWL8Fk2rQTdA7YXPIDsGxQDW7h8JaTnAVkGrlYV4w`;
+    install([hit('g-1', { url: gluedUrl }), hit('g-2', { url: `${docUrl('g-2')}.md&gsessionid=abc` })], { [mdOf('g-1')]: article(goodArticle), [mdOf('g-2')]: article(goodArticle) });
+    const glued = await searchKnowledgeBase('qbo setup');
+    assert(JSON.stringify(fetched()) === JSON.stringify([mdOf('g-1'), mdOf('g-2')]) && glued.blocks.every(block => block.includes(goodBody)), 'help center: a query string glued onto the path with no ? (&gsessionid=...) is left out of the .md address, so the article is read');
+    assert(glued.refs[0].url === gluedUrl, 'help center: a ref with a glued query string keeps the url the search returned');
+
     const hostile = ['https://evil.example/x', 'http://help.servicetitan.com/x', 'https://help.servicetitan.com.evil.example/x', 'https://user:pw@help.servicetitan.com/x', 'https://help.servicetitan.com:8443/x', ''];
     install(hostile.slice(0, 4).map((url, i) => hit(`h${i}`, { url })));
     const guardedHosts = await searchKnowledgeBase('qbo setup');

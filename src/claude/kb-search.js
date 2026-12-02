@@ -61,7 +61,9 @@ function markdownUrl(url) {
     return null;
   }
   if (u.protocol !== 'https:' || u.hostname !== KB_DOMAIN || u.port || u.username || u.password) return null;
-  const path = stripEnd(stripEnd(u.pathname, '/').replace(/\.md$/, ''), '/');
+  // A hit can read /docs/page&gsessionid=..., a query string glued to the path with no "?". The page still loads, but that address has no .md form.
+  const glued = u.pathname.indexOf('&');
+  const path = stripEnd(stripEnd(glued === -1 ? u.pathname : u.pathname.slice(0, glued), '/').replace(/\.md$/, ''), '/');
   // With no path the address would read https://help.servicetitan.com.md, another host.
   return path ? `${u.origin}${path}.md` : null;
 }

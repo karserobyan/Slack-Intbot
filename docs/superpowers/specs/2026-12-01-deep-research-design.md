@@ -1,6 +1,6 @@
 # Deep research: read deeper, search wider, check the open web
 
-Date: 2026-12-01. Status: approved by the owner on 2026-12-01, and implemented on branch `feature/deep-research` (not merged). The design below is the proposal as approved; "Implementation notes (2026-12-02)" at the end lists where the code differs.
+Date: 2026-12-01. Status: approved by the owner on 2026-12-01, implemented on branch `feature/deep-research` and merged to `main` on 2026-12-02 (PR #67). The design below is the proposal as approved; "Implementation notes (2026-12-02)" at the end lists where the code differs.
 
 ## Intent
 
