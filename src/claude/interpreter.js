@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { INTERPRETER_PROMPT } from './prompts/interpreter.js';
-import { anthropicClientOptions, HAIKU_MODEL } from './anthropic-config.js';
+import { anthropicClientOptions, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
 
 const MODEL = HAIKU_MODEL;
 const TIMEOUT_MS = 15000;
@@ -17,16 +17,16 @@ function getAnthropicClient() {
 const FALLBACK = Object.freeze({
   cleaned_question: '',
   intent: 'unclear',
-  entities: { integration: null, error_code: null, tenant_id: null, customer_mentioned: false, symptom: null },
+  entities: { integration: null, third_parties: [], error_code: null, tenant_id: null, customer_mentioned: false, symptom: null },
   question_confidence: 'low',
   clarifying_question: 'I had trouble understanding the question — can you rephrase it with the integration name and what specifically is going wrong?',
   search_plan: null,
 });
 
 function buildUserMessage(rawQuery, threadHistory) {
-  if (!threadHistory || threadHistory.length === 0) return rawQuery;
+  if (!threadHistory || threadHistory.length === 0) return String(rawQuery).toWellFormed();
   const historyText = threadHistory.map(t => `${t.role.toUpperCase()}: ${t.content}`).join('\n');
-  return `[PRIOR THREAD HISTORY]\n${historyText}\n[/PRIOR THREAD HISTORY]\n\nCURRENT MESSAGE: ${rawQuery}`;
+  return `[PRIOR THREAD HISTORY]\n${historyText}\n[/PRIOR THREAD HISTORY]\n\nCURRENT MESSAGE: ${rawQuery}`.toWellFormed();
 }
 
 async function callOnce(userMessage, externalSignal) {
@@ -38,7 +38,8 @@ async function callOnce(userMessage, externalSignal) {
   try {
     const response = await getAnthropicClient().messages.create({
       model: MODEL,
-      max_tokens: 1024,
+      max_tokens: 2048,
+      ...reasoningOptions(),
       system: INTERPRETER_PROMPT,
       messages: [{ role: 'user', content: userMessage }],
     }, { signal });
@@ -49,9 +50,14 @@ async function callOnce(userMessage, externalSignal) {
       .join('')
       .trim();
 
-    const match = text.match(/\{[\s\S]*\}/);
-    if (!match) throw new Error('No JSON in Interpreter response');
-    return JSON.parse(match[0]);
+    try {
+      const match = text.match(/\{[\s\S]*\}/);
+      if (!match) throw new Error('No JSON in Interpreter response');
+      return JSON.parse(match[0]);
+    } catch (err) {
+      if (response.stop_reason === 'max_tokens') throw new Error('Interpreter output truncated at max_tokens');
+      throw err;
+    }
   } finally {
     clearTimeout(timer);
   }

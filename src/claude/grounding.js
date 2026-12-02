@@ -26,12 +26,21 @@ const BOILERPLATE = new Set([
   'slack', 'ticket', 'issue', 'help', 'center',
 ]);
 
+// Words about searching and sources, never claims: neutral in covers(), so padding a claim with
+// "searched X and found nothing" cannot raise its coverage. They are never evidence either.
+// Words that are also claim words ("failed", "empty", "open", "public", "channels", "status") stay out:
+// "Zapier failed." must not read as coverage.
+const COVERAGE_VOCABULARY = new Set([
+  'searched', 'checked', 'search', 'searches', 'found', 'nothing', 'results', 'source', 'sources',
+  'could', 'not', 'skipped', 'covers', 'documentation', 'web', 'slack', 'confluence', 'jira', 'help', 'center',
+]);
+
 function words(text) {
   return String(text ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
 }
 
 function contentWords(text) {
-  return words(text).filter((word) => word.length >= 3 && !STOP.has(word) && !BOILERPLATE.has(word));
+  return words(text).filter((word) => word.length >= 3 && !STOP.has(word) && !BOILERPLATE.has(word) && !COVERAGE_VOCABULARY.has(word));
 }
 
 function covers(text, evidence) {
@@ -48,16 +57,19 @@ function hedges(text) {
   return /\b(likely|probably)\b|may be|could be/i.test(String(text ?? ''));
 }
 
+const EVIDENCE_SOURCES = ['kb', 'confluence', 'jira', 'slack', 'web', 'cases'];
+
 export function evidenceWords(searchResults, teamKnowledge, threadHistory = []) {
   const chunks = [COMMON_KNOWLEDGE];
   if (teamKnowledge) chunks.push(teamKnowledge);
   for (const turn of threadHistory ?? []) chunks.push(turn?.content);
-  for (const key of ['kb', 'confluence', 'jira', 'slack']) {
+  for (const key of EVIDENCE_SOURCES) {
     const block = searchResults?.[key];
     if (!block) continue;
-    if (block.text) chunks.push(block.text);
+    chunks.push(block.text, block.header);
     for (const ref of block.refs ?? []) {
-      chunks.push(ref?.title, ref?.excerpt, ref?.snippet);
+      if (!ref) continue;
+      chunks.push(ref.title, ref.excerpt, ref.snippet, ref.component, ref.subcomponent, ref.status);
     }
   }
   return new Set(words(chunks.filter(Boolean).join('\n')));

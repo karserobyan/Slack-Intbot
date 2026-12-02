@@ -61,7 +61,7 @@ export async function handleAutoAnswer({ event, client, logger }) {
 
   let result;
   try {
-    result = await runPipeline({ rawQuery: query });
+    result = await runPipeline({ rawQuery: query, allowWeb: false, allowCases: false });
   } catch (err) {
     logger?.error?.(`[auto-answer] pipeline failed for ts=${event.ts}: ${err.message}`);
     await client.chat.postMessage({

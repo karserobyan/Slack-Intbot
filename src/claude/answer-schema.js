@@ -38,6 +38,9 @@ export const RESOLVER_FIELDS = Object.freeze([
   'sources_used',
 ]);
 
+/** Resolver keys the model adds only when [WEB RESULTS] or [PAST CASES] hold the item. Never sent to Reply. */
+export const OPTIONAL_RESOLVER_FIELDS = Object.freeze(['web_refs', 'case_refs']);
+
 /** Reply JSON. The only key Reply may emit. */
 export const REPLY_FIELDS = Object.freeze(['customer_message']);
 

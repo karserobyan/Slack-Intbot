@@ -1,3 +1,5 @@
+import { cutText } from '../utils/text.js';
+
 /**
  * Parses Claude's JSON response string into an object.
  * Strips any accidental markdown fences before parsing.
@@ -47,7 +49,7 @@ export function summarizeResultForHistory(result) {
   if (steps.length > 0) {
     lines.push('\nSteps I gave:');
     for (const step of steps) {
-      const detail = (step.detail ?? '').slice(0, 300);
+      const detail = cutText(step.detail ?? '', 300);
       lines.push(`${step.num}. ${step.title} (${step.tag}): ${detail}`);
     }
   }

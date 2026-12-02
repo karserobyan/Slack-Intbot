@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { anthropicClientOptions, HAIKU_MODEL } from './anthropic-config.js';
+import { anthropicClientOptions, HAIKU_MODEL, reasoningOptions } from './anthropic-config.js';
 
 const MODEL = HAIKU_MODEL;
 const TIMEOUT_MS = 15000;
@@ -23,7 +23,8 @@ export async function completeHandoffChoice({ system, user, signal: externalSign
   try {
     const response = await getAnthropicClient().messages.create({
       model: MODEL,
-      max_tokens: 128,
+      max_tokens: 512,
+      ...reasoningOptions(),
       system,
       messages: [{ role: 'user', content: user }],
     }, { signal });

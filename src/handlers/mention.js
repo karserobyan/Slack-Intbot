@@ -17,6 +17,7 @@ import { layoutFor } from '../slack/answer-layout.js';
 import { checkRateLimit, rateLimitResetIn } from '../utils/rate-limiter.js';
 import { nominateResponse } from '../slack/nominations.js';
 import { runPipeline } from '../claude/pipeline.js';
+import { mentionsExternalEvidence } from '../claude/external-claims.js';
 import { escapeMrkdwn } from '../slack/mrkdwn.js';
 import { recordQualityShadow } from '../quality/shadow-recorder.js';
 
@@ -34,6 +35,11 @@ export function stripTransient(data) {
   const clean = { ...data };
   for (const f of TRANSIENT_FIELDS) delete clean[f];
   return clean;
+}
+
+// A failed source is a transient outage: caching the answer would serve the gap for an hour.
+export function isCacheable(data) {
+  return !(Array.isArray(data?._coverage) && data._coverage.some((row) => row?.status === 'failed'));
 }
 
 // Returns a shallow clone of a (possibly cached) result with the per-request
@@ -105,29 +111,42 @@ async function deliverPipelineResult({
   return { delivered: true, clarifying: false, view, cleanedKey };
 }
 
-function maybeNominate(client, result, query, queryStart) {
-  const KNOWLEDGE_MIN_MS = parseInt(process.env.KNOWLEDGE_MIN_MS ?? '30000', 10);
+const EXTERNAL_SOURCES = new Set(['web', 'cases']);
+
+// A moderator approval makes an entry team knowledge, so an answer resting on web pages or past cases is never
+// proposed: the entry would drop the "not verified" caveat.
+function restsOnExternalEvidence(result) {
+  const sources = Array.isArray(result.sources_used) ? result.sources_used : [];
+  if (sources.some((source) => EXTERNAL_SOURCES.has(source))) return true;
+  const texts = [result.diagnosis, ...(result.steps ?? []).flatMap((step) => [step?.title, step?.detail])];
+  return texts.some((text) => mentionsExternalEvidence(text, result.web_refs));
+}
+
+export function nominationFor(result, query) {
   const hasRefs = (result.slack_refs?.length > 0) || (result.atlassian_refs?.length > 0);
   const noEscalation = result.involvement?.needed !== true;
   const hasSteps = (result.steps?.length ?? 0) > 0;
-  if (
-    (Date.now() - queryStart) >= KNOWLEDGE_MIN_MS &&
-    hasRefs &&
-    noEscalation &&
-    hasSteps
-  ) {
-    const steps = (result.steps ?? []).map((s) => `${s.title}: ${s.detail}`.slice(0, 200));
-    const refs = [
-      ...(result.slack_refs ?? []).slice(0, 2).map((r) => `Slack ${r.channel ?? ''} ${r.title ?? ''}`.trim()),
-      ...(result.atlassian_refs ?? []).slice(0, 2).map((r) => `${r.type ?? 'Atlassian'}: ${r.title ?? ''}`.trim()),
-    ].filter(Boolean);
-    nominateResponse(client, {
-      integration: result.integration_type ?? 'General',
-      issueTitle: result.issue_title ?? query.slice(0, 80),
-      steps,
-      refs,
-    }).catch((err) => console.warn('[mention] nominateResponse failed (non-critical):', err.message));
-  }
+  if (!hasRefs || !noEscalation || !hasSteps || restsOnExternalEvidence(result)) return null;
+  const steps = (result.steps ?? []).map((s) => `${s.title}: ${s.detail}`.slice(0, 200));
+  const refs = [
+    ...(result.slack_refs ?? []).slice(0, 2).map((r) => `Slack ${r.channel ?? ''} ${r.title ?? ''}`.trim()),
+    ...(result.atlassian_refs ?? []).slice(0, 2).map((r) => `${r.type ?? 'Atlassian'}: ${r.title ?? ''}`.trim()),
+  ].filter(Boolean);
+  return {
+    integration: result.integration_type ?? 'General',
+    issueTitle: result.issue_title ?? query.slice(0, 80),
+    steps,
+    refs,
+  };
+}
+
+function maybeNominate(client, result, query, queryStart) {
+  const KNOWLEDGE_MIN_MS = parseInt(process.env.KNOWLEDGE_MIN_MS ?? '30000', 10);
+  if (!(Date.now() - queryStart >= KNOWLEDGE_MIN_MS)) return;
+  const record = nominationFor(result, query);
+  if (!record) return;
+  nominateResponse(client, record)
+    .catch((err) => console.warn('[mention] nominateResponse failed (non-critical):', err.message));
 }
 
 function makeProgressHandler({ client, channelId, thinkingTs, query, thinkingLabel, followUp = false }) {
@@ -335,7 +354,7 @@ export async function handleQuery({ rawText, channelId, threadTs, client, userId
   if (delivered.clarifying) return;
 
   const CACHE_MIN_MS = parseInt(process.env.CACHE_MIN_MS ?? '30000', 10);
-  if ((Date.now() - queryStart) >= CACHE_MIN_MS) {
+  if ((Date.now() - queryStart) >= CACHE_MIN_MS && isCacheable(delivered.view)) {
     setCachedMulti([query, delivered.cleanedKey].filter(Boolean), stripTransient(delivered.view));
   }
 

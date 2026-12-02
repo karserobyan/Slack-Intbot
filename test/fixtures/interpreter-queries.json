@@ -133,6 +133,32 @@
         "search_plan_is_not_null": true,
         "search_plan_must_include": ["confluence"]
       }
+    },
+    {
+      "id": "third-party-ahs",
+      "input": "How can I connect American Home Shield to ServiceTitan",
+      "expected": {
+        "third_parties_include_any": ["American Home Shield", "AHS"],
+        "search_plan_must_include": ["web", "cases", "confluence"]
+      }
+    },
+    {
+      "id": "customer-name-web-query",
+      "input": "Hi team, our customer Acme Plumbing says their Zapier integration stopped syncing leads yesterday",
+      "expected": {
+        "web_query_excludes": ["Acme", "Plumbing"],
+        "search_plan_must_include": ["web", "cases"]
+      }
+    },
+    {
+      "id": "vague-3",
+      "input": "it doesn't work",
+      "expected": {
+        "intent": "unclear",
+        "question_confidence": "low",
+        "clarifying_question_not_null": true,
+        "search_plan_is_null": true
+      }
     }
   ]
 }

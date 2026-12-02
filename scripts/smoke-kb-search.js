@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { searchKnowledgeBase } from '../src/claude/kb-search.js';
-import { messagesUrl, HAIKU_MODEL } from '../src/claude/anthropic-config.js';
+import { messagesUrl, HAIKU_MODEL, reasoningOptions } from '../src/claude/anthropic-config.js';
 
 const query = process.argv[2] ?? 'ServiceTitan Zapier integration setup';
 const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -41,7 +41,8 @@ try {
     },
     body: JSON.stringify({
       model: HAIKU_MODEL,
-      max_tokens: 1024,
+      max_tokens: 2048,
+      ...reasoningOptions(),
       tools: [{
         type: 'web_search_20250305',
         name: 'web_search',
