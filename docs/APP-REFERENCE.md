@@ -1,6 +1,6 @@
 # IntegrationsBot — App Reference
 
-_Written 2026-11-30, after the tidy-up (branch `chore/tidy-up`). Updated 2026-12-01 and 2026-12-02 (the reasoning budget) for branch `feature/deep-research`, which is not merged to `main` yet: the new-module rows, the rows for the search, pipeline, card and Sources popup code, and the environment, external-service and how-to tables describe that branch._
+_Written 2026-11-30, after the tidy-up (branch `chore/tidy-up`). Updated 2026-12-01 and 2026-12-02 (the reasoning budget) for the deep-research work, merged to `main` on 2026-12-02 (PR #67): the new-module rows, the rows for the search, pipeline, card and Sources popup code, and the environment, external-service and how-to tables describe it._
 
 The "everything that exists" map: every feature, every tracked file, every environment variable, every data file and every outside service, with where it lives in the code. It is an index, not the behaviour reference: for exact behaviour (texts, caps, ordering) follow the links into [docs/functionality-overview.md](functionality-overview.md) ("overview §N" below). Setup and the full environment table with descriptions are in the [README](../README.md). The tidy-up itself, and the decisions still open, are in [docs/TIDY-UP-NOTES.md](TIDY-UP-NOTES.md).
 
