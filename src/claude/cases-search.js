@@ -31,9 +31,15 @@ const SELECT_LIST = "CASE_NUMBER, COMPONENT, SUBCOMPONENT, STATUS, TO_VARCHAR(CO
 const MATCH_COLUMNS = ['SUBJECT', 'ISSUE_INFORMATION_C', 'RESOLUTION_C', 'CASE_DESCRIPTION'];
 // Snowflake LIKE has no default escape character, and in a SQL string literal '\\' is one backslash.
 const TERM_MATCH = `(${MATCH_COLUMNS.map(column => String.raw`${column} ILIKE ? ESCAPE '\\'`).join(' OR ')})`;
+// A short term (AHS, ACH, sage) hit inside other words, as in each, teach or message: on the live view ACH matched
+// 250k cases by substring and 20k as a word start. It must start a word; an end is left open so synced and APIs still match.
+// REGEXP_LIKE must match the whole value, hence the .* ends; the flags are case-insensitive and dot-matches-newline.
+const WORD_START_MATCH = `(${MATCH_COLUMNS.map(column => `REGEXP_LIKE(${column}, ?, 'is')`).join(' OR ')})`;
+const SHORT_TERM_MAX = 4;
 
 const TERM_EDGES = /^["'“”‘’`,;]+|["'“”‘’`,;]+$/g;
 const LIKE_SPECIALS = /[\\%_]/g;
+const ALPHANUMERIC = /^[A-Za-z0-9]+$/;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]+-\d{1,6}$/;
 
 function accountOrigin(value) {
@@ -76,17 +82,18 @@ export function buildCasesStatement(query) {
     .filter(term => term.length >= MIN_TERM_LENGTH)
     .slice(0, MAX_TERMS);
 
+  const isShort = term => term.length <= SHORT_TERM_MAX && ALPHANUMERIC.test(term);
   const bindings = {};
   let position = 0;
   for (const term of terms) {
-    const value = `%${term.replace(LIKE_SPECIALS, '\\$&')}%`;
+    const value = isShort(term) ? String.raw`.*\b${term}.*` : `%${term.replace(LIKE_SPECIALS, '\\$&')}%`;
     for (let i = 0; i < MATCH_COLUMNS.length; i++) bindings[++position] = { type: 'TEXT', value };
   }
 
   const statement = [
     `SELECT ${SELECT_LIST}`,
     'FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES',
-    `WHERE ${['NOT COALESCE(IS_DELETED, FALSE)', ...terms.map(() => TERM_MATCH)].join(' AND ')}`,
+    `WHERE ${['NOT COALESCE(IS_DELETED, FALSE)', ...terms.map(term => (isShort(term) ? WORD_START_MATCH : TERM_MATCH))].join(' AND ')}`,
     'ORDER BY CASE_WHEN DESC NULLS LAST',
     `LIMIT ${MAX_ROWS}`,
   ].join(' ');

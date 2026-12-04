@@ -7790,8 +7790,8 @@ console.log('\n🔹 deep research: past cases');
 
     const built = buildCasesStatement('AHS Dispatch.me integration');
     assert(Object.keys(built.bindings).join() === '1,2,3,4,5,6,7,8,9,10,11,12' && Object.values(built.bindings).every(binding => binding.type === 'TEXT' && Object.keys(binding).length === 2), 'past cases: four bindings per term, numbered from 1, each of type TEXT');
-    assert((built.statement.match(/\?/g) ?? []).length === 12 && built.statement.split(' ESCAPE ').length === 13 && built.statement.split('CASE_DESCRIPTION').length === 4, 'past cases: one placeholder per binding and each match group also tests the description');
-    assert(valuesOf(built.bindings).join() === '%AHS%,%AHS%,%AHS%,%AHS%,%Dispatch.me%,%Dispatch.me%,%Dispatch.me%,%Dispatch.me%,%integration%,%integration%,%integration%,%integration%', 'past cases: Dispatch.me stays whole and each term is bound as %term%');
+    assert((built.statement.match(/\?/g) ?? []).length === 12 && built.statement.split(' ESCAPE ').length === 9 && built.statement.split('CASE_DESCRIPTION').length === 4, 'past cases: one placeholder per binding and each match group also tests the description');
+    assert(valuesOf(built.bindings).join() === String.raw`.*\bAHS.*,.*\bAHS.*,.*\bAHS.*,.*\bAHS.*,%Dispatch.me%,%Dispatch.me%,%Dispatch.me%,%Dispatch.me%,%integration%,%integration%,%integration%,%integration%`, 'past cases: Dispatch.me stays whole and is bound as %term%, the short term AHS as a word start');
     assert(!/ahs|dispatch|integration/i.test(built.statement), 'past cases: no query word appears in the statement text');
     const [selectPart] = built.statement.split(' FROM ');
     assert(selectPart === `SELECT ${SELECT_LIST}` && !selectPart.includes('CASE_DESCRIPTION'), 'past cases: the select list is exactly the ten columns and never the description');
@@ -7801,17 +7801,31 @@ console.log('\n🔹 deep research: past cases');
     assert(Object.keys(escaped.bindings).length === 4 && new Set(valuesOf(escaped.bindings)).size === 1 && valuesOf(escaped.bindings)[0] === String.raw`%50\%\_off\\x%`, 'past cases: a term with a percent sign, an underscore and a backslash gives one correctly escaped binding value');
     assert(!escaped.statement.includes('50') && !escaped.statement.toLowerCase().includes('off') && !escaped.statement.includes('%') && (escaped.statement.match(/\?/g) ?? []).length === 4, 'past cases: the escaped term never appears in the statement text');
     const hostile = buildCasesStatement("zz'); DROP TABLE x; -- 1=1 OR");
-    assert(hostile.statement === buildCasesStatement('aaa bbb ccc ddd').statement && valuesOf(hostile.bindings)[0] === "%zz')%" && valuesOf(hostile.bindings)[4] === '%DROP%', 'past cases: SQL-looking text changes nothing in the statement and travels only as a binding');
+    assert(hostile.statement === buildCasesStatement('aa.b wxyz ccccc d=d').statement && valuesOf(hostile.bindings)[0] === "%zz')%" && valuesOf(hostile.bindings)[4] === String.raw`.*\bDROP.*`, 'past cases: SQL-looking text changes nothing in the statement and travels only as a binding');
 
     assert(valuesOf(buildCasesStatement('alpha bravo charlie delta echo foxtrot').bindings).length === 20 && !valuesOf(buildCasesStatement('alpha bravo charlie delta echo foxtrot').bindings).includes('%foxtrot%'), 'past cases: six terms become five');
     assert(valuesOf(buildCasesStatement('a an to it zapier').bindings).join() === '%zapier%,%zapier%,%zapier%,%zapier%', 'past cases: terms shorter than 3 characters are dropped');
-    assert(valuesOf(buildCasesStatement('"Dispatch.me", \'AHS\'; “quoted” ,;').bindings).filter((_, i) => i % 4 === 0).join() === '%Dispatch.me%,%AHS%,%quoted%', 'past cases: surrounding quotes, commas and semicolons are stripped and inner punctuation kept');
-    assert(valuesOf(buildCasesStatement("api/v2 o'brien e-mail\nzapier\tsync").bindings).filter((_, i) => i % 4 === 0).join() === "%api/v2%,%o'brien%,%e-mail%,%zapier%,%sync%", 'past cases: terms split on any whitespace and keep their inner punctuation');
+    assert(valuesOf(buildCasesStatement('"Dispatch.me", \'AHS\'; “quoted” ,;').bindings).filter((_, i) => i % 4 === 0).join() === String.raw`%Dispatch.me%,.*\bAHS.*,%quoted%`, 'past cases: surrounding quotes, commas and semicolons are stripped and inner punctuation kept');
+    assert(valuesOf(buildCasesStatement("api/v2 o'brien e-mail\nzapier\tsync").bindings).filter((_, i) => i % 4 === 0).join() === String.raw`%api/v2%,%o'brien%,%e-mail%,%zapier%,.*\bsync.*`, 'past cases: terms split on any whitespace and keep their inner punctuation');
     assert(['', '   ', 'a b', 'to of', '"" ,;', undefined, null].every(query => Object.keys(buildCasesStatement(query).bindings).length === 0), 'past cases: a query with no term of 3 characters has no bindings');
     assert([1, 2, 3, 4, 5].every(n => {
       const { statement, bindings } = buildCasesStatement(Array.from({ length: n }, (_, i) => `term${i}`).join(' '));
       return Object.keys(bindings).length === 4 * n && (statement.match(/\?/g) ?? []).length === 4 * n && statement.split(' AND ').length === n + 1;
     }), 'past cases: bindings and placeholders are four per term for one to five terms');
+
+    const WORD_START = String.raw`(REGEXP_LIKE(SUBJECT, ?, 'is') OR REGEXP_LIKE(ISSUE_INFORMATION_C, ?, 'is') OR REGEXP_LIKE(RESOLUTION_C, ?, 'is') OR REGEXP_LIKE(CASE_DESCRIPTION, ?, 'is'))`;
+    const wordStart = buildCasesStatement('AHS');
+    assert(wordStart.statement === `SELECT ${SELECT_LIST} FROM DSV_WAREHOUSE.POST_SALES.VW_SUPPORT_CASES WHERE NOT COALESCE(IS_DELETED, FALSE) AND ${WORD_START} ORDER BY CASE_WHEN DESC NULLS LAST LIMIT 20` && !/ILIKE|ESCAPE/.test(wordStart.statement), 'past cases: a short term must start a word, matched through REGEXP_LIKE, because an ILIKE on ahs, ach or sage also hits inside other words');
+    assert(valuesOf(wordStart.bindings).join() === String.raw`.*\bAHS.*,.*\bAHS.*,.*\bAHS.*,.*\bAHS.*` && Object.values(wordStart.bindings).every(binding => binding.type === 'TEXT'), 'past cases: the word-start pattern is bound, case-insensitive through the flags, and the term is not in the statement text');
+    assert(valuesOf(buildCasesStatement('sage ACH qbo').bindings).filter((_, i) => i % 4 === 0).join() === String.raw`.*\bsage.*,.*\bACH.*,.*\bqbo.*`, 'past cases: three and four letter terms start a word, with the end left open for synced and APIs');
+    assert(valuesOf(buildCasesStatement('gusto zapier').bindings).every(value => value.startsWith('%') && value.endsWith('%')) && !/REGEXP/.test(buildCasesStatement('gusto zapier').statement), 'past cases: a term of five or more characters is a plain substring match');
+    const mixed = buildCasesStatement('AHS Dispatch.me');
+    assert(mixed.statement.includes(`AND ${WORD_START} AND ${MATCH} ORDER BY`) && mixed.statement.split(' ESCAPE ').length === 5 && (mixed.statement.match(/\?/g) ?? []).length === 8, 'past cases: each term gets the match group for its own kind, in the order given');
+    assert(['.net', 'c++', 'a.b*', 'o\'b', 'e-m', '50%', 'api/', '²³⁴'].every(term => {
+      const built = buildCasesStatement(term);
+      return Object.keys(built.bindings).length === 4 && !/REGEXP/.test(built.statement) && valuesOf(built.bindings).every(value => value.startsWith('%') && value.endsWith('%'));
+    }), 'past cases: a short term with punctuation or non-ASCII characters stays an escaped substring match, so no regex metacharacter is ever bound');
+    assert(valuesOf(buildCasesStatement('ZZ12 a1b2 x_y_').bindings).filter((_, i) => i % 4 === 0).join() === String.raw`.*\bZZ12.*,.*\ba1b2.*,%x\_y\_%`, 'past cases: letters and digits make a word term, an underscore does not');
 
     assert(scrubCaseText('mail bob@acme.com call 555-123-4567 see https://x.io acct 12345678 ok') === 'mail call see acct ok', 'past cases scrub: email, phone, url and an 8 digit run are removed');
     assert(scrubCaseText('a'.repeat(900)).length === 600 && scrubCaseText('a'.repeat(900), 100).length === 100 && scrubCaseText('short') === 'short', 'past cases scrub: text is cut to 600 characters by default and to max when given');
