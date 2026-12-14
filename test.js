@@ -9054,7 +9054,19 @@ console.log('\n🔹 deep research: resolver and reply');
     assert(['non-ServiceTitan website', "'past case'", "'based on past support cases'", "'ServiceTitan has not verified this'"].every(m => REPLY_PROMPT.includes(m)), 'reply prompt: names the markers of resolver sentences to leave out');
     assert(!/covers AHS|nothing on AHS|#integrations thread/.test(RESOLVER_PROMPT) && RESOLVER_PROMPT.includes("Housecall Pro's help page documents a Dispatch.me integration") && RESOLVER_PROMPT.includes('#<channel>') && RESOLVER_PROMPT.includes('<the integration>'), 'resolver prompt: rule examples use placeholders; the web-attribution example stays');
     assert(RESOLVER_PROMPT.includes('"sources_used": ["slack", "confluence", "jira", "kb"]') && (RESOLVER_PROMPT.match(/\(only when cited; omit otherwise\)/g) ?? []).length === 2 && /"web" and "cases" are added to sources_used only when used/.test(RESOLVER_PROMPT), 'resolver prompt: the template marks web_refs and case_refs as optional and sources_used shows the four original values');
-    assert(/semicolon/.test(RESOLVER_PROMPT), 'resolver prompt: a caveat joins its finding with a semicolon');
+    assert(/one semicolon/.test(RESOLVER_PROMPT) && /never chain findings/i.test(RESOLVER_PROMPT), 'resolver prompt: a caveat joins its finding with one semicolon and findings are never chained');
+    assert(RESOLVER_PROMPT.includes('VOICE:') && /Lead with the answer/.test(RESOLVER_PROMPT) && /25 words or fewer/.test(RESOLVER_PROMPT) && !RESOLVER_PROMPT.includes('Your character:'), 'resolver prompt: a voice section replaces the one-line character');
+    assert(['in this search', 'it appears', 'it seems', 'unfortunately', 'please note'].every(phrase => RESOLVER_PROMPT.includes(`"${phrase}"`)), 'resolver prompt: the voice rules ban self-conscious filler');
+    assert(!RESOLVER_PROMPT.includes('No ServiceTitan page found in this search') && RESOLVER_PROMPT.includes("I checked ServiceTitan's pages: nothing on <the integration>."), 'resolver prompt: the nothing-found sentence says what was checked, not what the search failed to do');
+    assert(/write no coverage sentence/.test(RESOLVER_PROMPT) && RESOLVER_PROMPT.includes('The "According to …" sentence only names sources'), 'resolver prompt: an answered question gets no coverage note and the According sentence carries only sources');
+    assert(/Steps are instructions/.test(RESOLVER_PROMPT) && /name the site/.test(RESOLVER_PROMPT), 'resolver prompt: steps carry no disclaimers but a web-based step names its site');
+    assert(RESOLVER_PROMPT.includes('Acme') && !/Acme/.test(REPLY_PROMPT), 'resolver prompt: the voice example uses a made-up vendor, so no real vendor is parroted into other answers');
+    assert(RESOLVER_PROMPT.includes('The diagnosis is three sentences plus the "According to …" sentence') && /A fourth sentence is wrong/.test(RESOLVER_PROMPT), 'resolver prompt: the diagnosis is capped at three sentences plus the According sentence');
+    assert(/dates that settle a conflict between sources stay in the diagnosis, newer first/.test(RESOLVER_PROMPT) && !/dates, thread names and detail go in the steps/.test(RESOLVER_PROMPT), 'resolver prompt: the sentence cap keeps the dates that settle a source conflict');
+    assert(/state the newer one first, with its date, and then name the older one with its date/.test(RESOLVER_PROMPT), 'resolver prompt: in a source conflict the newer date is written before the older one');
+    assert(/one of the three sentences names the site and ends with "ServiceTitan has not verified this\."/.test(RESOLVER_PROMPT) && /never dropped to save room/.test(RESOLVER_PROMPT), 'resolver prompt: an answer that uses web results names the site and keeps the unverified caveat inside the three sentences');
+    assert(/A step never contains "has not verified"/.test(RESOLVER_PROMPT) && /search assistant or the search itself/.test(RESOLVER_PROMPT), 'resolver prompt: a step carries no caveat and never mentions the search assistant');
+    assert(/Instead of: "Acme/.test(RESOLVER_PROMPT) && /Nothing points to a ServiceTitan outage\./.test(RESOLVER_PROMPT), 'resolver prompt: a before and after pair shows the semicolon chain rewritten as short sentences');
 
     assert(missingResolverFields(validResolver).length === 0, 'schema: a valid resolver still has no missing fields');
     assert(Array.isArray(OPTIONAL_RESOLVER_FIELDS) && Object.isFrozen(OPTIONAL_RESOLVER_FIELDS) && OPTIONAL_RESOLVER_FIELDS.join() === 'web_refs,case_refs', 'schema: OPTIONAL_RESOLVER_FIELDS is web_refs, case_refs and frozen');
@@ -10349,7 +10361,7 @@ console.log('\n🔹 deep research: hardening');
       const resolverLines = RESOLVER_PROMPT.split('\n');
       const casesRule = resolverLines.find(line => line.startsWith('PAST CASES:')) ?? '';
       assert(casesRule.includes('"N past cases mention <vendor>; M also mention <other vendor>."') && !RESOLVER_PROMPT.includes('26 past cases') && !casesRule.includes('AHS'), 'hardening resolver: the cases count example uses placeholders and names no vendor');
-      assert(RESOLVER_PROMPT.includes("\"Housecall Pro's help page documents a Dispatch.me integration for home-warranty jobs; it does not name AHS; ServiceTitan has not verified this.\"") && !RESOLVER_PROMPT.includes('it does not name AHS. ServiceTitan'), 'hardening resolver: the web-attribution example joins its caveat with a semicolon and keeps both vendors');
+      assert(RESOLVER_PROMPT.includes("\"Housecall Pro's help page documents a Dispatch.me integration for home-warranty jobs and does not name AHS; ServiceTitan has not verified this.\"") && !RESOLVER_PROMPT.includes('does not name AHS. ServiceTitan') && !RESOLVER_PROMPT.includes('it does not name AHS;'), 'hardening resolver: the web-attribution example joins its caveat with one semicolon and keeps both vendors');
     });
 
     await section('confluence date and ADF depth', async () => {
