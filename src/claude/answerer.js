@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { RESOLVER_PROMPT } from './prompts/resolver.js';
+import { RESOLVER_PROMPT, WALKTHROUGH_ADDENDUM } from './prompts/resolver.js';
 import { REPLY_PROMPT } from './prompts/reply.js';
 import { parseClaudeResponse } from './prompts.js';
 import { RETIRED_ROLE_FIELDS, NON_MODEL_FIELDS } from './answer-schema.js';
@@ -126,6 +126,7 @@ function formatPriorCase(threadHistory) {
  * @param {string} args.feedbackContext
  * @param {Array<{role: string, content: string}>} [args.threadHistory]
  * @param {Record<string, 'ok'|'empty'|'failed'|'skipped'>} [args.searchStatus] - a missing source counts as skipped
+ * @param {'walkthrough'} [args.style] - adds the walkthrough instructions; anything else is the usual prompt
  * @param {AbortSignal} [args.signal]
  * @returns {Promise<object>} Parsed resolver JSON with retired/non-model fields stripped.
  */
@@ -136,6 +137,7 @@ export async function runResolver({
   feedbackContext,
   threadHistory,
   searchStatus,
+  style,
   signal: externalSignal,
 }) {
   const userContent = appendResearchBlocks(
@@ -145,7 +147,7 @@ export async function runResolver({
   );
 
   const parsed = await callClaude({
-    systemPrompt: RESOLVER_PROMPT,
+    systemPrompt: style === 'walkthrough' ? `${RESOLVER_PROMPT}\n\n${WALKTHROUGH_ADDENDUM}` : RESOLVER_PROMPT,
     userContent,
     signal: externalSignal,
     stageLabel: 'resolver',

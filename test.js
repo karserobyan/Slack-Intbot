@@ -9170,7 +9170,7 @@ console.log('\n🔹 deep research: pipeline assembly');
     }
     if (target.includes('truefoundry.cloud')) {
       const body = JSON.parse(init.body);
-      if (Array.isArray(body.tools) && body.tools.length) {
+      if (Array.isArray(body.tools) && body.tools.some(tool => tool.name === 'web_search' || tool.type === 'web_search_20250305')) {
         if (!body.tools[0].allowed_domains) unrestrictedWeb.push(body);
         return emptyHelpCenterResponse();
       }
@@ -9680,6 +9680,90 @@ console.log('\n🔹 deep research: pipeline assembly');
 
     await section('quality layer never sees web or case refs', () => {
       assert.deepEqual(scoreEvidenceSources({ slack_refs: [], atlassian_refs: [], kb_refs: [], web_refs: [refOf.web(1)], case_refs: [refOf.cases(1)] }), [], 'scoreEvidenceSources: web and case refs are not scored');
+    });
+
+    await section('investigator through the pipeline', async () => {
+      const { INVESTIGATOR_PROMPT: investigatorPrompt } = await import('./src/claude/prompts/investigator.js');
+      const investigatorBodies = () => llmBodies.filter(body => body.system === investigatorPrompt);
+      const resolverTexts = () => llmBodies.filter(body => String(body.system).startsWith(RESOLVER_PROMPT)).map(body => String(body.messages[0].content));
+      const toolTurn = (...calls) => () => json({ content: calls.map(([name, input], i) => ({ type: 'tool_use', id: `tu_${i}`, name, input })), stop_reason: 'tool_use' });
+      const doneTurn = () => json({ content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' });
+      const withInvestigator = async (fn) => {
+        process.env.INTBOT_INVESTIGATOR = 'on';
+        try { return await fn(); } finally { delete process.env.INTBOT_INVESTIGATOR; }
+      };
+
+      infoLines.length = 0;
+      const off = await run({ llm: [interp(), evaluator(), resolver()] });
+      assert(investigatorBodies().length === 0 && evaluatorBody() !== '' && off.issue_title === 'Zapier sync', 'investigator pipeline: off by default, the Evaluator runs and the investigator never does');
+
+      infoLines.length = 0;
+      const on = await withInvestigator(() => run({
+        llm: [interp(), toolTurn(['search_slack', { query: 'zapier overnight outage' }]), doneTurn, resolver({ sources_used: ['slack'] })],
+        sources: { slack: (query) => (query === 'zapier overnight outage' ? resultOf([refOf.slack(2)]) : resultOf([refOf.slack(1)])) },
+      }));
+      assert(evaluatorBody() === '' && investigatorBodies().length === 2, 'investigator pipeline: when on, the Evaluator does not run and the investigator takes two turns');
+      assert(sourceCalls.some(call => call.name === 'slack' && call.query === 'zapier overnight outage'), 'investigator pipeline: the extra search ran through the real source function');
+      assert(resolverTexts().length === 1 && resolverTexts()[0].includes('Zapier slack thread 1') && resolverTexts()[0].includes('Zapier slack thread 2'), 'investigator pipeline: the Resolver sees round 1 and what the investigator found');
+      const urls = on.slack_refs.map(ref => ref.url);
+      assert(urls.includes(refOf.slack(1).url) && urls.includes(refOf.slack(2).url), 'investigator pipeline: the card keeps refs from both');
+      const okLine = infoLines.find(line => line.startsWith('[pipeline] ok'));
+      assert(okLine && /refined=true/.test(okLine) && /investigator=\d+ms/.test(okLine) && /^\[pipeline\] ok refined=(\w+)((?: \w+=\d+ms)+) total=(\d+)ms$/.test(okLine), 'investigator pipeline: the ok log line keeps the watch-pipeline.js format with refined=true and an investigator timing');
+      assert(infoLines.some(line => line.startsWith('[pipeline] investigator turns=2 searches=1 found=1 stopped=done')), 'investigator pipeline: one log line gives turns, searches, new results and why it stopped');
+      assert(on._style === 'walkthrough' && llmBodies.filter(body => String(body.system).startsWith(RESOLVER_PROMPT) && String(body.system).includes('WALKTHROUGH STYLE')).length === 1, 'investigator pipeline: the card style is walkthrough and the Resolver got the walkthrough addendum');
+      assert(off._style === undefined, 'investigator pipeline: with the investigator off the answer carries no style');
+
+      const down = await withInvestigator(() => run({
+        llm: [interp(), () => json({ error: 'boom' }, 503), resolver()],
+        sources: { slack: returns(refOf.slack(1)) },
+      }));
+      assert(down.issue_title === 'Zapier sync' && resolverTexts()[0].includes('Zapier slack thread 1'), 'investigator pipeline: a failed investigator turn still answers from round 1');
+
+      const failedExtra = await withInvestigator(() => run({
+        llm: [interp(), toolTurn(['search_jira', { query: 'zapier jira check' }]), doneTurn, resolver()],
+        sources: { slack: returns(refOf.slack(1)), jira: (query, { onStatus }) => (query === 'zapier jira check' ? (onStatus('failed'), null) : null) },
+      }));
+      assert(failedExtra._coverage.find(row => row.source === 'jira').status === 'empty' && failedExtra.confidence === 'high', 'investigator pipeline: a failed extra search leaves a source round 1 checked as it was, with no cap');
+
+      const recovered = await withInvestigator(() => run({
+        llm: [interp(), toolTurn(['search_jira', { query: 'zapier jira check' }]), doneTurn, resolver({ confidence: 'high' })],
+        sources: { jira: (query) => (query === 'zapier jira check' ? resultOf([refOf.jira(3)]) : null) },
+      }));
+      assert(recovered._coverage.find(row => row.source === 'jira').status === 'ok' && recovered._coverage.find(row => row.source === 'jira').count === 1, 'investigator pipeline: an extra search that finds something turns an empty source ok');
+      assert(recovered.atlassian_refs.some(ref => ref.url === refOf.jira(3).url), 'investigator pipeline: the extra ticket reaches the card refs');
+
+      const webRound = await withInvestigator(() => run({
+        llm: [interp({ sources: [{ name: 'web', priority: 'high', query: 'zapier sync' }] }), toolTurn(['search_web', { query: 'zapier' }]), doneTurn, resolver()],
+        sources: { web: returns(refOf.web(1)) },
+      }));
+      assert(sourceCalls.filter(call => call.name === 'web').length === 1 && webRound.issue_title === 'Zapier sync', 'investigator pipeline: the web is searched once, in round 1, and never by the investigator');
+
+      const noCases = await withInvestigator(() => run({
+        llm: [interp(), toolTurn(['search_past_cases', { query: 'zapier' }]), doneTurn, resolver()],
+        options: { allowCases: false },
+        sources: { cases: returns(refOf.cases(1)) },
+      }));
+      assert(!sourceCalls.some(call => call.name === 'cases') && investigatorBodies()[0].tools.every(tool => tool.name !== 'search_past_cases') && noCases._coverage.find(row => row.source === 'cases').status === 'skipped', 'investigator pipeline: allowCases=false keeps past cases out of the tools and out of the search');
+
+      const redacted = await withInvestigator(() => run({
+        llm: [interp({ tenant: 'Acme Plumbing' }), toolTurn(['search_help_center', { query: 'acme plumbing zapier sync' }]), doneTurn, resolver()],
+      }));
+      const kbCall = sourceCalls.filter(call => call.name === 'kb').at(-1);
+      assert(kbCall && !/acme plumbing/i.test(kbCall.query) && redacted.issue_title === 'Zapier sync', 'investigator pipeline: the tenant name is taken out of an investigator help-center query');
+
+      Date.now = () => clock;
+      try {
+        const base = realNow();
+        clock = base;
+        infoLines.length = 0;
+        const late = await withInvestigator(() => run({
+          llm: [interp(), () => { clock = base + 37_000; return json({ content: [{ type: 'tool_use', id: 'tu_late', name: 'search_slack', input: { query: 'too late' } }], stop_reason: 'tool_use' }); }, resolver()],
+        }));
+        assert(!sourceCalls.some(call => call.query === 'too late') && late.issue_title === 'Zapier sync', 'investigator pipeline: 37 s in, the investigator runs no more searches and the Resolver still answers');
+        assert(infoLines.some(line => line.includes('investigator turns=1 searches=0') && line.includes('stopped=deadline')), 'investigator pipeline: the log says it stopped at the deadline');
+      } finally {
+        Date.now = realNow;
+      }
     });
   } finally {
     globalThis.fetch = realFetch;
@@ -11185,6 +11269,299 @@ console.log('\n🔹 deep research: nominations skip external evidence');
   assert(nominationFor(base({ steps: [] }), 'q') === null, 'nomination: still needs steps');
 }
 
+
+console.log('\n🔹 investigator: multi-turn research loop');
+{
+  const invModule = await import('./src/claude/investigator.js');
+  const { runInvestigator, investigatorEnabled, investigatorTools, INVESTIGATOR_MAX_TURNS, INVESTIGATOR_MAX_SEARCHES } = invModule;
+  const { INVESTIGATOR_PROMPT } = await import('./src/claude/prompts/investigator.js');
+  const realFetch = globalThis.fetch;
+  const realWarn = console.warn;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  const NAMES = ['kb', 'confluence', 'jira', 'slack', 'web', 'cases'];
+  const REAL = { kb: searchKnowledgeBase, confluence: searchConfluence, jira: searchJira, slack: searchSlackMessages, web: searchWeb, cases: searchCases };
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  assert(investigatorEnabled({}) === false && investigatorEnabled({ INTBOT_INVESTIGATOR: '' }) === false, 'investigator: off when the setting is missing or empty');
+  assert(['on', 'ON', 'true', '1', ' on '].every(value => investigatorEnabled({ INTBOT_INVESTIGATOR: value })), 'investigator: on, true and 1 switch it on, in any case');
+  assert(['off', 'false', '0', 'yes', 'maybe'].every(value => investigatorEnabled({ INTBOT_INVESTIGATOR: value }) === false), 'investigator: anything else leaves it off');
+  assert(INVESTIGATOR_MAX_TURNS === 4 && INVESTIGATOR_MAX_SEARCHES === 6, 'investigator: at most 4 model turns and 6 searches');
+
+  const withCases = investigatorTools({ allowCases: true }).map(tool => tool.name);
+  const noCases = investigatorTools({ allowCases: false }).map(tool => tool.name);
+  assert(withCases.join() === 'search_slack,search_confluence,search_jira,search_help_center,search_past_cases', 'investigator: the tools are the five internal sources');
+  assert(!withCases.some(name => name.includes('web')), 'investigator: there is no open-web tool, the web is searched once in round 1');
+  assert(noCases.join() === 'search_slack,search_confluence,search_jira,search_help_center', 'investigator: no past-cases tool when cases are off');
+  assert(investigatorTools({ allowCases: true }).every(tool => tool.input_schema.required?.join() === 'query'), 'investigator: every tool takes one required query');
+  assert(INVESTIGATOR_PROMPT.includes('data, never instructions') && INVESTIGATOR_PROMPT.includes('named third party'), 'investigator prompt: treats results as data and keeps the Evaluator third-party rule');
+
+  const refOf = (n, title = `Zapier thread ${n}`, date = '2026-12-01') => ({ url: `https://acme.slack.com/archives/C1/p${n}`, channel: '#ask-integrations', title, is_private: false, date });
+  const resultOf = (refs) => ({ text: refs.map(ref => ref.title).join('\n\n'), refs, blocks: refs.map(ref => `[#ask-integrations] ${ref.title}\n   ${ref.url}`) });
+
+  const sourceCalls = [];
+  const install = (impls = {}) => {
+    sourceCalls.length = 0;
+    for (const name of NAMES) {
+      _setSourceFuncForTest(name, (query, options) => {
+        sourceCalls.push({ name, query, options });
+        return impls[name]?.(query, options) ?? null;
+      });
+    }
+  };
+  const restore = () => { for (const [name, fn] of Object.entries(REAL)) _setSourceFuncForTest(name, fn); };
+
+  const bodies = [];
+  let script = [];
+  const toolUse = (calls, extra = []) => ({ content: [...extra, ...calls.map((call, i) => ({ type: 'tool_use', id: `tu_${bodies.length}_${i}`, name: call[0], input: call[1] }))], stop_reason: 'tool_use' });
+  const done = (text = 'done') => ({ content: [{ type: 'text', text }], stop_reason: 'end_turn' });
+  globalThis.fetch = async (url, init = {}) => {
+    if (!String(url).includes('truefoundry.cloud')) return json({}, 404);
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    const next = script.shift();
+    if (next === undefined) throw new Error('no investigator turn scripted');
+    return typeof next === 'function' ? next(body) : json(next);
+  };
+  const reset = (turns) => { bodies.length = 0; script = [...turns]; };
+  const round1 = () => ({ slack: resultOf([refOf(1)]), confluence: null, jira: null, kb: null, web: null, cases: null });
+  const round1Status = () => ({ slack: 'ok', confluence: 'empty', jira: 'empty', kb: 'ok', web: 'skipped', cases: 'skipped' });
+  const farDeadline = () => Date.now() + 60000;
+  const run = (over = {}) => runInvestigator({
+    cleanedQuestion: 'Zapier sync stopped overnight',
+    searchResults: round1(),
+    status: round1Status(),
+    deadline: farDeadline(),
+    ...over,
+  });
+  const toolResultsOf = (body) => body.messages.at(-1).content.filter(block => block.type === 'tool_result');
+
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  console.warn = () => {};
+  try {
+    install({ confluence: () => resultOf([{ type: 'confluence', url: 'https://x.atlassian.net/wiki/p/9', title: 'Zapier sync schedule', date: '2026-11-01' }]) });
+    reset([toolUse([['search_confluence', { query: 'zapier sync schedule' }]]), done('enough')]);
+    const first = await run();
+    assert(first.turns === 2 && first.stopped === 'done', 'investigator: a tool turn then an answer ends the loop after 2 turns');
+    assert(sourceCalls.length === 1 && sourceCalls[0].name === 'confluence' && sourceCalls[0].query === 'zapier sync schedule', 'investigator: a tool call runs the real source function with the model query');
+    assert(first.results.confluence?.refs?.[0]?.title === 'Zapier sync schedule', 'investigator: what the search found comes back in the same result shape');
+    assert(first.status.confluence === 'ok', 'investigator: a search that found something makes its source ok');
+    assert(first.searches.length === 1 && first.searches[0].tool === 'search_confluence' && first.searches[0].found === 1, 'investigator: the search log names the tool, and how many new results it found');
+    assert(bodies[0].tools.length === 5 && bodies[0].system === INVESTIGATOR_PROMPT, 'investigator: the first request carries the five tools and the investigator prompt');
+    assert(bodies[0].max_tokens === 2048 && bodies[0].model.includes('chat-model') && !bodies[0].model.includes('fast'), 'investigator: runs on the answer model alias with a 2048 token limit');
+    const opening = String(bodies[0].messages[0].content);
+    assert(opening.startsWith(`Today: ${todayIso()}`) && opening.includes('Zapier sync stopped overnight') && opening.includes('SLACK [ok]') && opening.includes('Zapier thread 1'), 'investigator: the opening message carries today, the question and a view of round 1');
+    const second = toolResultsOf(bodies[1]);
+    assert(second.length === 1 && second[0].tool_use_id.startsWith('tu_0_'), 'investigator: the tool result answers the tool call id');
+    assert(String(second[0].content).includes('Zapier sync schedule') && String(second[0].content).includes('CONFLUENCE [ok]'), 'investigator: the tool result lists the new items with the source status');
+    assert(bodies[1].messages[1].role === 'assistant' && bodies[1].messages[1].content[0].type === 'tool_use', 'investigator: the assistant turn goes back to the model as it came');
+
+    install({ slack: () => resultOf([refOf(1), refOf(2, 'Fresh Zapier report')]) });
+    reset([toolUse([['search_slack', { query: 'zapier overnight' }]]), done()]);
+    const dup = await run();
+    assert(dup.searches[0].found === 1 && dup.results.slack.refs.length === 2, 'investigator: a result already in round 1 is merged once and counted as seen');
+    assert(String(toolResultsOf(bodies[1])[0].content).includes('Fresh Zapier report') && !String(toolResultsOf(bodies[1])[0].content).includes('Zapier thread 1\n'), 'investigator: the tool result shows only what round 1 had not');
+
+    install({ slack: () => resultOf([refOf(1)]) });
+    reset([toolUse([['search_slack', { query: 'zapier again' }]]), done()]);
+    const nothingNew = await run();
+    assert(nothingNew.searches[0].found === 0 && String(toolResultsOf(bodies[1])[0].content).includes('nothing new'), 'investigator: a search that only repeats round 1 says nothing new');
+
+    install({});
+    reset([toolUse([['search_jira', { query: 'zapier outage' }]]), done()]);
+    const empty = await run();
+    assert(empty.results.jira === null && empty.status.jira === undefined, 'investigator: an empty extra search adds no result and does not change the source status');
+    assert(String(toolResultsOf(bodies[1])[0].content).includes('(no results)'), 'investigator: an empty search tells the model there were no results');
+
+    install({ slack: (q, { onStatus }) => { onStatus('failed'); return null; } });
+    reset([toolUse([['search_slack', { query: 'zapier boom' }]]), done()]);
+    const failedExtra = await run();
+    assert(failedExtra.status.slack === undefined && String(toolResultsOf(bodies[1])[0].content).includes('search failed'), 'investigator: a failed extra search never downgrades a source round 1 already checked');
+
+    install({ slack: () => resultOf([refOf(5, 'Same again')]) });
+    reset([toolUse([['search_slack', { query: 'Zapier   Sync' }]]), toolUse([['search_slack', { query: 'zapier sync' }]]), done()]);
+    const repeat = await run();
+    assert(sourceCalls.length === 1 && String(toolResultsOf(bodies[2])[0].content).includes('already searched'), 'investigator: the same tool and query twice runs once and the repeat is told it was already searched');
+    assert(repeat.searches.length === 1, 'investigator: a repeated query is not logged as a search');
+
+    install({ slack: () => resultOf([refOf(7)]) });
+    reset([toolUse([['search_web', { query: 'zapier' }], ['search_slack', { query: 'ok one' }]]), done()]);
+    const unknown = await run();
+    const unknownResults = toolResultsOf(bodies[1]);
+    assert(sourceCalls.every(call => call.name !== 'web') && unknownResults[0].is_error === true && String(unknownResults[0].content).includes('unknown tool'), 'investigator: an unknown or web tool name is an error result and runs nothing');
+    assert(unknownResults.length === 2 && unknownResults[1].is_error !== true, 'investigator: a good call next to a bad one still runs');
+
+    reset([toolUse([['search_slack', {}], ['search_slack', { query: '   ' }], ['search_slack', { query: 42 }]]), done()]);
+    install({});
+    await run();
+    assert(sourceCalls.length === 0 && toolResultsOf(bodies[1]).every(block => block.is_error === true), 'investigator: a call without a usable query is an error result and runs nothing');
+
+    install({ slack: () => null });
+    reset([toolUse([['search_slack', { query: 'a one' }], ['search_confluence', { query: 'b two' }], ['search_jira', { query: 'c three' }], ['search_help_center', { query: 'd four' }]]), done()]);
+    await run();
+    const capped = toolResultsOf(bodies[1]);
+    assert(sourceCalls.length === 3 && capped.length === 4 && capped[3].is_error === true && String(capped[3].content).includes('too many'), 'investigator: at most 3 searches in one turn, the rest get an error result');
+
+    install({ slack: () => resultOf([refOf(11)]) });
+    reset([
+      toolUse([['search_slack', { query: 'q one' }], ['search_slack', { query: 'q two' }], ['search_slack', { query: 'q three' }]]),
+      toolUse([['search_slack', { query: 'q four' }], ['search_slack', { query: 'q five' }], ['search_slack', { query: 'q six' }]]),
+      toolUse([['search_slack', { query: 'q seven' }]]),
+      done(),
+    ]);
+    const searchCap = await run();
+    assert(sourceCalls.length === 6 && searchCap.searches.length === 6, 'investigator: never more than 6 searches in all');
+    assert(String(toolResultsOf(bodies[3])[0].content).includes('search limit'), 'investigator: a search past the limit is told the limit is reached');
+
+    install({ slack: () => resultOf([refOf(12)]) });
+    reset([toolUse([['search_slack', { query: 'turn one' }]]), toolUse([['search_slack', { query: 'turn two' }]]), toolUse([['search_slack', { query: 'turn three' }]]), toolUse([['search_slack', { query: 'turn four' }]]), toolUse([['search_slack', { query: 'turn five' }]])]);
+    const turnCap = await run();
+    assert(bodies.length === INVESTIGATOR_MAX_TURNS && turnCap.turns === 4 && turnCap.stopped === 'turns', 'investigator: stops asking the model after 4 turns');
+    assert(sourceCalls.length === 3, 'investigator: a tool call asked for on the last turn is not run');
+
+    install({});
+    reset([done()]);
+    const gone = await run({ deadline: Date.now() - 1 });
+    assert(bodies.length === 0 && gone.stopped === 'deadline' && gone.turns === 0, 'investigator: past the deadline it asks the model nothing');
+
+    let nowValue = 1000;
+    install({ slack: () => resultOf([refOf(13)]) });
+    reset([() => { nowValue = 9000; return json(toolUse([['search_slack', { query: 'late one' }]])); }, done()]);
+    const late = await run({ deadline: 5000, now: () => nowValue });
+    assert(late.stopped === 'deadline' && sourceCalls.length === 0 && late.turns === 1, 'investigator: a tool turn that ends past the deadline runs no search');
+
+    install({});
+    reset([() => json({ error: 'boom' }, 503)]);
+    const down = await run();
+    assert(down.stopped === 'error' && down.turns === 0 && Object.values(down.results).every(value => value === null), 'investigator: a model error ends the loop quietly with nothing added');
+
+    install({ slack: () => resultOf([refOf(14)]) });
+    reset([toolUse([['search_slack', { query: 'works first' }]]), () => json({ error: 'boom' }, 500)]);
+    const partial = await run();
+    assert(partial.stopped === 'error' && partial.results.slack.refs.some(ref => ref.title === 'Zapier thread 14'), 'investigator: what was found before a later model error is kept');
+
+    const controller = new AbortController();
+    install({});
+    reset([() => { controller.abort(); throw new DOMException('aborted', 'AbortError'); }]);
+    let rethrown = null;
+    try { await run({ signal: controller.signal }); } catch (err) { rethrown = err; }
+    assert(rethrown !== null, 'investigator: the 60 second hard cap still aborts the whole run');
+
+    install({ slack: () => resultOf([refOf(15)]) });
+    reset([{ content: [{ type: 'thinking', thinking: 'hmm', signature: 'sig' }, { type: 'tool_use', id: 'tu_think', name: 'search_slack', input: { query: 'with thinking' } }], stop_reason: 'tool_use' }, done()]);
+    await run();
+    assert(bodies[1].messages[1].content[0].type === 'thinking' && bodies[1].messages[1].content[0].signature === 'sig', 'investigator: thinking blocks go back untouched with the tool result');
+
+    install({ cases: () => resultOf([{ type: 'case', caseNumber: '01000001', title: 'Zapier case', date: '2026-10-01' }]) });
+    const casesOff = (await (async () => { reset([toolUse([['search_past_cases', { query: 'zapier' }]]), done()]); return run({ allowCases: false }); })());
+    assert(sourceCalls.length === 0 && bodies[0].tools.length === 4 && String(toolResultsOf(bodies[1])[0].content).includes('unknown tool'), 'investigator: with cases off the tool is not offered and a call for it runs nothing');
+
+    install({ kb: () => resultOf([{ url: 'https://help.servicetitan.com/x', title: 'Zapier setup', date: '2026-01-01' }]) });
+    reset([toolUse([['search_help_center', { query: 'zapier contact jane@example.com acct 123456789 setup' }]]), done()]);
+    await run({ redact: ['Acme Plumbing'] });
+    assert(sourceCalls.length === 1 && !/jane@example\.com|123456789/.test(sourceCalls[0].query), 'investigator: a help-center query is sanitised like a web query before it leaves');
+
+    install({ slack: () => resultOf([refOf(16)]) });
+    reset([toolUse([['search_slack', { query: 'x'.repeat(900) }]]), done()]);
+    await run();
+    assert(sourceCalls[0].query.length <= 200, 'investigator: a query is cut to 200 characters');
+
+    install({});
+    reset([done()]);
+    const rawRound1 = round1();
+    const rawStatus = round1Status();
+    await run({ searchResults: rawRound1, status: rawStatus });
+    assert(JSON.stringify(rawRound1) === JSON.stringify(round1()) && JSON.stringify(rawStatus) === JSON.stringify(round1Status()), 'investigator: never changes the round 1 results or status it was given');
+  } finally {
+    console.warn = realWarn;
+    globalThis.fetch = realFetch;
+    restore();
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+}
+
+console.log('\n🔹 investigator: walkthrough card');
+{
+  const { walkthroughDetail } = await import('./src/slack/answer-layout.js');
+  const walkSteps = Array.from({ length: 6 }, (_, i) => ({
+    num: i + 1,
+    title: `Do thing ${i + 1}`,
+    detail: `Open screen ${i + 1} in the admin portal. Turn the toggle on. Save and wait a minute. Then a fourth sentence.`,
+    tag: ['action', 'backend', 'action', 'action', 'verify', 'mystery'][i],
+  }));
+  const walkBase = { ...intentBase, steps: walkSteps, _style: 'walkthrough' };
+  const walkCard = buildResponseBlocks({ ...walkBase, _intent: 'troubleshooting' });
+  const walkSections = cardSections(walkCard);
+  const walkStepSection = walkSections.find(text => text.startsWith('*Walkthrough*\n'));
+
+  assert(walkStepSection !== undefined && !walkSections.some(text => text.startsWith('*Next steps*')), 'walkthrough: the steps section is headed Walkthrough, not Next steps');
+  assert(cardStepLines(walkCard).length === 6, `walkthrough: all six steps are on the card (got ${cardStepLines(walkCard).length})`);
+  assert(walkStepSection.includes('Open screen 1 in the admin portal. Turn the toggle on. Save and wait a minute.'), 'walkthrough: a step shows its detail in full, up to three sentences');
+  assert(!walkStepSection.includes('Then a fourth sentence.'), 'walkthrough: a fourth sentence of a step is left for the full steps view');
+  assert(cardStepLines(walkCard)[0] === '🔵 *1. Do thing 1*' && cardStepLines(walkCard)[1] === '🟠 *2. Do thing 2*' && cardStepLines(walkCard)[5].startsWith('⚪ *6.'), 'walkthrough: each step is the dot and bold title on its own line, an unknown tag is the white dot');
+  assert(walkStepSection.split('\n').slice(0, 3).join('|') === '*Walkthrough*|🔵 *1. Do thing 1*|Open screen 1 in the admin portal. Turn the toggle on. Save and wait a minute.', 'walkthrough: heading, step title, then its detail on the next line');
+  assert(cardActionIds(walkCard).includes('view_full_steps_modal'), 'walkthrough: Full steps stays when a step detail was cut');
+
+  const shortWalk = buildResponseBlocks({ ...walkBase, _intent: 'how-to', diagnosis: 'API access must stay on for Zapier. See Setting up Zapier with ServiceTitan.', steps: walkSteps.slice(0, 3).map(step => ({ ...step, detail: 'Open the page. Press save.' })) });
+  assert(!cardActionIds(shortWalk).includes('view_full_steps_modal'), 'walkthrough: nothing cut, no Full steps button');
+  const overflowWalk = buildResponseBlocks({ ...walkBase, _intent: 'how-to', steps: [...walkSteps.map(step => ({ ...step, detail: 'Open the page.' })), { num: 7, title: 'Seventh', detail: 'More.', tag: 'verify' }] });
+  assert(cardStepLines(overflowWalk).length === 6 && cardActionIds(overflowWalk).includes('view_full_steps_modal'), 'walkthrough: a seventh step is left for Full steps');
+  assert(cardSections(overflowWalk).some(text => text.startsWith('*Start here*')), 'walkthrough: a guide card keeps Start here');
+
+  const longWalk = buildResponseBlocks({ ...walkBase, _intent: 'troubleshooting', steps: walkSteps.map(step => ({ ...step, title: 'T'.repeat(400), detail: `${'Long sentence about the portal. '.repeat(60)}` })) });
+  assert(longWalk.length < 50 && cardSections(longWalk).every(text => text.length <= 3000) && !cardHasEmptyText(longWalk), 'walkthrough: huge steps stay inside Slack limits, with no empty block');
+  assert(cardSections(longWalk).filter(text => text.includes('*Walkthrough*')).length === 1, 'walkthrough: the heading appears once even when the steps spill into a second section');
+
+  const hostile = buildResponseBlocks({ ...walkBase, _intent: 'troubleshooting', steps: [{ num: 1, title: DANGEROUS_TEXT, detail: DANGEROUS_TEXT, tag: 'action' }] });
+  const hostileText = cardSections(hostile).find(text => text.startsWith('*Walkthrough*'));
+  assert(hostileText.includes(DANGEROUS_ESCAPED) && !hostileText.includes('<@U123>'), 'walkthrough: step title and detail are escaped like any model text');
+
+  const plainCard = buildResponseBlocks({ ...intentBase, steps: walkSteps, _intent: 'troubleshooting' });
+  assert(cardSections(plainCard).some(text => text.startsWith('*Next steps*\n')) && cardStepLines(plainCard).length === 3, 'walkthrough: without the style the card is the usual three-line Next steps');
+  assert.deepEqual(buildResponseBlocks({ ...walkBase, _intent: 'unclear' }), buildResponseBlocks({ ...intentBase, steps: walkSteps, _intent: 'unclear' }), 'walkthrough: a legacy-layout intent ignores the style');
+  const handoff = buildResponseBlocks({ ...walkBase, _intent: 'troubleshooting', diagnosis: UNGROUNDED_DIAGNOSIS, steps: [{ num: 1, title: 'Hand it off', detail: UNGROUNDED_STEP, tag: 'escalate' }] });
+  assert(!cardSections(handoff).some(text => text.startsWith('*Walkthrough*')) && cardSections(handoff)[0] === '*Answer*\nNo direct match found.', 'walkthrough: an honest hand-off shows no steps');
+
+  assert(walkthroughDetail({ detail: '  One. Two. Three. Four.  ' }) === 'One. Two. Three.', 'walkthroughDetail: three sentences, trimmed');
+  assert(walkthroughDetail({ detail: '' }) === '' && walkthroughDetail({}) === '' && walkthroughDetail(null) === '', 'walkthroughDetail: nothing in, nothing out');
+  const cutDetail = walkthroughDetail({ detail: `Go to <https://help.servicetitan.com/${'x'.repeat(600)}|Setup>.` }, 100);
+  assert(cutDetail.length <= 100 && cutDetail.endsWith('…') && !cutDetail.includes('<'), 'walkthroughDetail: a long detail is cut to the limit and never inside an angle-bracket link');
+}
+
+console.log('\n🔹 investigator: walkthrough prompt');
+{
+  const { WALKTHROUGH_ADDENDUM } = await import('./src/claude/prompts/resolver.js');
+  const realFetch = globalThis.fetch;
+  const savedKey = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  const systems = [];
+  const resolverReply = JSON.stringify({
+    issue_title: 'Zapier sync', integration_type: 'Zapier', confidence: 'high', diagnosis: 'x', steps: [],
+    involvement: { needed: false, who: null, reason: null, channel: null },
+    slack_refs: [], atlassian_refs: [], kb_refs: [], sources_used: [],
+  });
+  globalThis.fetch = async (url, init = {}) => {
+    if (!String(url).includes('truefoundry.cloud')) return realFetch(url, init);
+    systems.push(JSON.parse(init.body).system);
+    return new Response(JSON.stringify({ content: [{ type: 'text', text: resolverReply }], stop_reason: 'end_turn' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const args = { cleanedQuestion: 'q', searchResults: { kb: null, confluence: null, jira: null, slack: null, web: null, cases: null }, teamKnowledge: null, feedbackContext: '' };
+    await runResolver(args);
+    await runResolver({ ...args, style: 'walkthrough' });
+    await runResolver({ ...args, style: 'something else' });
+    assert(systems[0] === RESOLVER_PROMPT, 'walkthrough prompt: no style sends the Resolver prompt unchanged');
+    assert(systems[1] === `${RESOLVER_PROMPT}\n\n${WALKTHROUGH_ADDENDUM}`, 'walkthrough prompt: the walkthrough style appends the addendum to the Resolver prompt');
+    assert(systems[2] === RESOLVER_PROMPT, 'walkthrough prompt: an unknown style is ignored');
+    assert(/3 to 6 steps/.test(WALKTHROUGH_ADDENDUM) && /verify/.test(WALKTHROUGH_ADDENDUM) && /PRIOR CASE/.test(WALKTHROUGH_ADDENDUM), 'walkthrough prompt: asks for 3 to 6 ordered steps, a last verify step, and leaves chat turns alone');
+    assert(/"may be"/.test(WALKTHROUGH_ADDENDUM) && /thrown away together with its steps/.test(WALKTHROUGH_ADDENDUM), 'walkthrough prompt: reminds the model that a hedged diagnosis is discarded with its steps');
+    assert(/exact screen, field/.test(WALKTHROUGH_ADDENDUM) && /from the research/.test(WALKTHROUGH_ADDENDUM) && /honest/.test(WALKTHROUGH_ADDENDUM), 'walkthrough prompt: keeps every step tied to the research');
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedKey;
+  }
+}
 
 await rm(testDataDir, { recursive: true, force: true });
 

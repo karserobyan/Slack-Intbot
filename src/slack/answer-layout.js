@@ -71,3 +71,14 @@ export function oneLineStep(step, max = 140) {
   if (open > cut.lastIndexOf('>')) cut = cut.slice(0, open).trimEnd();
   return `${cut}…`;
 }
+
+export function walkthroughDetail(step, max = 500) {
+  const detail = typeof step?.detail === 'string' ? step.detail.trim() : '';
+  if (!detail) return '';
+  const kept = trimToSentences(detail, 3);
+  if (kept.length <= max) return kept;
+  let cut = kept.slice(0, max - 1);
+  const open = cut.lastIndexOf('<');
+  if (open > cut.lastIndexOf('>')) cut = cut.slice(0, open).trimEnd();
+  return `${cut}…`;
+}

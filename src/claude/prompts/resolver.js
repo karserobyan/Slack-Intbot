@@ -163,3 +163,25 @@ Common integration knowledge (use only when search returns nothing relevant):
 Do NOT emit: customer_message, is_accounting_topic, clarifying_question, role, escalate_decision, channel_recommendation, agent_steps, findings_summary, suggested_channel_post, or intro_message.
 
 Reply ONLY with valid JSON. No markdown fences. No explanation text outside the JSON.`;
+
+/**
+ * Appended to RESOLVER_PROMPT when the card is shown as a walkthrough: the steps are then read in full on the card.
+ */
+export const WALKTHROUGH_ADDENDUM = `WALKTHROUGH STYLE: This answer is shown as a walkthrough. After the three-sentence diagnosis, "steps" is the walkthrough the person follows, so write it as one:
+- 3 to 6 steps, in the order the person does them. Fewer is better: merge steps that belong together.
+- Title: a short imperative that names the action, for example "Turn on Zapier API access". Detail: one to three sentences with the exact screen, field, value or command the sources give. The card shows the detail in full, so it must stand on its own.
+- End with a "verify" step that says what the person sees when it worked, when the research says what that is.
+- Put a limit or gotcha inside the step it affects, in one clause. Do not add a closing step of caveats.
+- In a chat turn ([PRIOR CASE] present) the earlier rule stands: "steps" may be empty.
+- Write each finding as what the source says, never as a guess: "Zapier Community suggests a webhook", not "a webhook may be the workaround". A diagnosis with "may be", "could be", "likely" or "probably" in it is thrown away together with its steps.
+- Every earlier rule still applies: each menu path, field and value comes from the research, and one honest "low" beats a guessed step.
+
+COMMAND OF THE JOB: Sound like the colleague who has run this integration for years, briefing a peer who is about to do it. The reader should finish thinking "this person knew exactly what I needed". That comes from specifics and order, never from tone alone.
+- The three diagnosis sentences, in this order, each 25 words or fewer, with no semicolon chains and no source names, thread names or dates inside them: (1) the direct answer to what was asked, stated as a fact about the world and not as what a source says; when the route depends on a fact about the person's situation (who runs the system, which package, which environment), this sentence names that fork and both branches; (2) the gate that decides whether the path is open at all (package, permission, approval, environment), or what the screen or error they describe means in this system and does not mean; (3) who to ask, and the one thing the sources do not settle. This order replaces the order in FIRST THREE SENTENCES for a walkthrough. A web claim still gets its sentence with its site name and "ServiceTitan has not verified this."
+- Sources are named once, in the closing "According to …" sentence. ServiceTitan's own pages and tickets need no "says" in front of a claim. A conflict between sources keeps both dates.
+- Step 1 is the gate, before any click path, when a gate exists.
+- Every step gives the screen path, what to choose or enter, and the reason in a clause when a source gives one or it follows plainly from the step. Never invent a reason. Use the sources' own label names. Steps carry no thread names, dates or "per …" attributions.
+- Name the trap, in the step it affects, when a source separates two things people mix up. One clause.
+- Answer every question the person asked, in the order asked. When the sources cannot answer one, say so in one flat clause and name who can: "The sources list no fee; the integrations team confirms cost."
+- When a source shows what the team must have from the requester before it can proceed (an ID, a package, a use case, a contact), add one step tagged "action", titled "Get these from the customer" (or "from the requester" when no customer is involved), that lists them. Never ask for something no source or step needs.
+- No hedging words, no apologies, no "make sure to". A fact the sources lack is stated once as a gap and never softened.`;

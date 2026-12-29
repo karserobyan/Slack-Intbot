@@ -4,7 +4,7 @@ import { cutText } from '../utils/text.js';
 import { freshnessLine, shortDate } from '../claude/freshness.js';
 import { coverageLine, SOURCE_LABELS } from '../claude/coverage.js';
 import { escapeMrkdwn, safeSlackLink, webLink } from './mrkdwn.js';
-import { layoutFor, pickGuide, trimToSentences, oneLineStep } from './answer-layout.js';
+import { layoutFor, pickGuide, trimToSentences, oneLineStep, walkthroughDetail } from './answer-layout.js';
 
 const TAG_CIRCLE = {
   action:   '🔵',
@@ -397,6 +397,7 @@ const COMPACT_LAYOUT = {
   guide:  { heading: '*Steps*',      maxSteps: 5 },
   answer: { heading: '*Next steps*', maxSteps: 3 },
 };
+const WALKTHROUGH_LAYOUT = { heading: '*Walkthrough*', maxSteps: 6 };
 const COMPACT_TITLE_MAX = 120;
 
 function compactStepLine(step, index) {
@@ -412,6 +413,36 @@ function compactStepLine(step, index) {
 function isStepCut(step) {
   return oneLineStep(step) !== String(step.detail ?? '').trim()
     || String(step.title ?? '').trim().length > COMPACT_TITLE_MAX;
+}
+
+function walkthroughStepLine(step, index) {
+  const title = String(step.title ?? '').trim();
+  const num = stepNum(step, index);
+  const head = title
+    ? `*${num}. ${escapeMrkdwn(clamp(title, COMPACT_TITLE_MAX))}*`
+    : `*${num}.*`;
+  const detail = walkthroughDetail(step);
+  return `${TAG_CIRCLE[step.tag] ?? '⚪'} ${head}${detail ? `\n${escapeMrkdwn(detail)}` : ''}`;
+}
+
+function isWalkthroughStepCut(step) {
+  return walkthroughDetail(step) !== String(step.detail ?? '').trim()
+    || String(step.title ?? '').trim().length > COMPACT_TITLE_MAX;
+}
+
+function walkthroughSections(heading, steps) {
+  const sections = [];
+  let current = null;
+  steps.forEach((step, index) => {
+    const line = walkthroughStepLine(step, index);
+    if (current === null) current = `${heading}\n${line}`;
+    else if (`${current}\n\n${line}`.length > SECTION_MAX) {
+      sections.push(current);
+      current = line;
+    } else current = `${current}\n\n${line}`;
+  });
+  if (current !== null) sections.push(current);
+  return sections.map((text) => clamp(text));
 }
 
 function sourcesFallbackBlock(slackRefs, atlassianRefs, kbRefs) {
@@ -430,14 +461,15 @@ function modalButton(text, actionId, value) {
 function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm }) {
   const blocks = [];
   const section = (text) => blocks.push({ type: 'section', text: { type: 'mrkdwn', text } });
-  const { heading, maxSteps } = COMPACT_LAYOUT[layout];
+  const walkthrough = data._style === 'walkthrough';
+  const { heading, maxSteps } = walkthrough ? WALKTHROUGH_LAYOUT : COMPACT_LAYOUT[layout];
   const honestHandoff = isHonestHandoff(data);
   const diagnosis = String(data.diagnosis ?? '').trim();
   const allSteps = honestHandoff
     ? []
     : (data.steps ?? []).filter((step) => String(step?.title ?? '').trim() || String(step?.detail ?? '').trim());
   const steps = allSteps.slice(0, maxSteps);
-  let expandable = allSteps.length > maxSteps || steps.some(isStepCut);
+  let expandable = allSteps.length > maxSteps || steps.some(walkthrough ? isWalkthroughStepCut : isStepCut);
 
   if (honestHandoff) {
     section('*Answer*\nNo direct match found.');
@@ -457,7 +489,8 @@ function buildCompactBody(data, layout, { slackRefs, atlassianRefs, kbRefs, isDm
 
   blocks.push(...answerNotices(data));
 
-  if (steps.length) section(clamp([heading, ...steps.map(compactStepLine)].join('\n')));
+  if (steps.length && walkthrough) walkthroughSections(heading, steps).forEach(section);
+  else if (steps.length) section(clamp([heading, ...steps.map(compactStepLine)].join('\n')));
 
   if (data.involvement?.needed) blocks.push(handoffContextBlock(data.involvement));
 
