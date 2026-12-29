@@ -89,6 +89,7 @@ function summary() {
   const search1Avg = stageAvg('search1');
   const evalAvg = stageAvg('evaluator');
   const search2Avg = stageAvg('search2');
+  const investigatorAvg = stageAvg('investigator');
   const resolverAvg = stageAvg('resolver');
   const replyAvg = stageAvg('reply');
 
@@ -107,6 +108,7 @@ function summary() {
     `  search-1:    ${fmt(search1Avg)}`,
     `  evaluator:   ${fmt(evalAvg)}`,
     `  search-2:    ${fmt(search2Avg)} ${C.dim}(only when refinement triggers)${C.reset}`,
+    `  investigator:${fmt(investigatorAvg)} ${C.dim}(only with INTBOT_INVESTIGATOR on)${C.reset}`,
     `  resolver:    ${fmt(resolverAvg)}`,
     `  reply:       ${fmt(replyAvg)}`,
     aborts.length > 0

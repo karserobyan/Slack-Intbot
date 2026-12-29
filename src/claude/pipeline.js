@@ -12,10 +12,12 @@ import { SOURCE_CAPS, mergeSearchResults, applyResearchBudget, refKey } from './
 import { assessFreshness } from './freshness.js';
 import { describeCoverage, applyEvidenceCaps } from './coverage.js';
 import { mentionsExternalEvidence } from './external-claims.js';
+import { runInvestigator, investigatorEnabled } from './investigator.js';
 
 const HARD_CAP_MS = 60000;
 const ROUND2_LATEST_START_MS = 25000;
 const RETRY_LATEST_START_MS = 40000;
+const INVESTIGATOR_DEADLINE_MS = 36000;
 const ROUND2_SOURCES = new Set(['slack', 'confluence', 'jira', 'kb', 'cases']);
 const ROUND2_MAX_SOURCES = 3;
 const KB_AUTO_SAVE_MAX = 5;
@@ -127,6 +129,15 @@ export function mergeRoundStatus(first, second) {
   return second;
 }
 
+function foldRound(searchResults, status, round) {
+  for (const name of Object.keys(round.results)) {
+    if (round.results[name]) {
+      searchResults[name] = mergeSearchResults(searchResults[name], round.results[name], { cap: SOURCE_CAPS[name] });
+    }
+    status[name] = mergeRoundStatus(status[name], round.status[name] ?? 'skipped');
+  }
+}
+
 function round2Plan(refinedPlan) {
   const names = new Set();
   const sources = [];
@@ -223,30 +234,44 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
     const status = round1.status;
     timings.search1 = Date.now() - tSearch1;
 
-    onProgress?.({ phase: 'stage', stage: 'evaluator' });
-    const tEval = Date.now();
-    const evaluation = await runEvaluator({
-      cleanedQuestion: interp.cleaned_question,
-      searchResults,
-      originalPlan: searchPlan,
-      status,
-      signal,
-    });
-    timings.evaluator = Date.now() - tEval;
-
     let refined = false;
-    const refinedPlan = evaluation.sufficient ? null : round2Plan(evaluation.refined_plan);
-    if (refinedPlan && Date.now() - t0 < ROUND2_LATEST_START_MS) {
-      refined = true;
-      onProgress?.({ phase: 'stage', stage: 'search-2' });
-      const tSearch2 = Date.now();
-      const round2 = await executeSearchPlanDetailed(refinedPlan, { onProgress, signal, allowWeb: false, allowCases });
-      timings.search2 = Date.now() - tSearch2;
-      for (const name of Object.keys(round2.results)) {
-        if (round2.results[name]) {
-          searchResults[name] = mergeSearchResults(searchResults[name], round2.results[name], { cap: SOURCE_CAPS[name] });
-        }
-        status[name] = mergeRoundStatus(status[name], round2.status[name]);
+    if (investigatorEnabled()) {
+      onProgress?.({ phase: 'stage', stage: 'investigator' });
+      const tInvestigate = Date.now();
+      const extra = await runInvestigator({
+        cleanedQuestion: interp.cleaned_question,
+        searchResults,
+        status,
+        redact: [String(interp.entities?.tenant_id ?? '').trim()].filter(Boolean),
+        signal,
+        deadline: t0 + INVESTIGATOR_DEADLINE_MS,
+        allowCases,
+        onProgress,
+      });
+      timings.investigator = Date.now() - tInvestigate;
+      refined = extra.searches.length > 0;
+      foldRound(searchResults, status, extra);
+      console.info(`[pipeline] investigator turns=${extra.turns} searches=${extra.searches.length} found=${extra.searches.reduce((sum, item) => sum + item.found, 0)} stopped=${extra.stopped}`);
+    } else {
+      onProgress?.({ phase: 'stage', stage: 'evaluator' });
+      const tEval = Date.now();
+      const evaluation = await runEvaluator({
+        cleanedQuestion: interp.cleaned_question,
+        searchResults,
+        originalPlan: searchPlan,
+        status,
+        signal,
+      });
+      timings.evaluator = Date.now() - tEval;
+
+      const refinedPlan = evaluation.sufficient ? null : round2Plan(evaluation.refined_plan);
+      if (refinedPlan && Date.now() - t0 < ROUND2_LATEST_START_MS) {
+        refined = true;
+        onProgress?.({ phase: 'stage', stage: 'search-2' });
+        const tSearch2 = Date.now();
+        const round2 = await executeSearchPlanDetailed(refinedPlan, { onProgress, signal, allowWeb: false, allowCases });
+        timings.search2 = Date.now() - tSearch2;
+        foldRound(searchResults, status, round2);
       }
     }
     searchResults = applyResearchBudget(searchResults);
@@ -264,6 +289,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
       handoffChannels = [];
     }
 
+    const style = investigatorEnabled() ? 'walkthrough' : undefined;
     const resolverArgs = {
       cleanedQuestion: interp.cleaned_question,
       searchResults,
@@ -271,6 +297,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
       feedbackContext,
       threadHistory,
       searchStatus: status,
+      style,
       signal,
     };
 
@@ -348,6 +375,7 @@ export async function runPipeline({ rawQuery, threadHistory = [], onProgress, al
 
     answer._cleanedQuestion = interp.cleaned_question;
     answer._intent = interp.intent;
+    if (style) answer._style = style;
     const stageStr = Object.entries(timings).map(([k, v]) => `${k}=${v}ms`).join(' ');
     console.info(`[pipeline] ok refined=${refined} ${stageStr} total=${Date.now() - t0}ms`);
     return answer;
